@@ -14,21 +14,17 @@
     z-index: var(--z-sidebar);
     padding: var(--space-6) 0 var(--space-6) var(--space-4);
 
-    // ── Logo ──
+    // ── 品牌名 ──
 
-    &__logo {
-        display: flex;
-        align-items: center;
+    &__brand {
         padding: 0 var(--space-4) 0 var(--space-3);
         margin-bottom: var(--space-8);
+        font-size: var(--text-title-size);
+        font-weight: var(--font-weight-bold);
+        letter-spacing: 0.5px;
+        color: var(--color-text-primary);
+        user-select: none;
         -webkit-app-region: drag;
-        cursor: pointer;
-    }
-
-    &__logo-svg {
-        height: 16px;
-        width: auto;
-        color: var(--color-text-brand);
     }
 
     // ── 导航 ──

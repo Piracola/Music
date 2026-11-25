@@ -102,7 +102,11 @@
         "empty_desc": "試試添加一些喜歡的歌曲吧",
         "local_load_error": "歌單載入失敗",
         "add_to_favorites": "加入我喜歡",
-        "remove_from_favorites": "從我喜歡中移除"
+        "remove_from_favorites": "從我喜歡中移除",
+        "delete_selected": "刪除選取（{{count}}）",
+        "delete_selected_title": "刪除歌曲",
+        "delete_selected_message": "確定從歌單中刪除 {{count}} 首歌曲？",
+        "delete_selected_desc": "僅從目前歌單移除，歌曲檔案本身不會被刪除。"
     },
     "playback": {
         "queue_title": "播放佇列",

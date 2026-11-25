@@ -102,7 +102,11 @@
         "empty_desc": "Try adding some songs you like",
         "local_load_error": "Failed to load playlist",
         "add_to_favorites": "Add to favorites",
-        "remove_from_favorites": "Remove from favorites"
+        "remove_from_favorites": "Remove from favorites",
+        "delete_selected": "Delete Selected ({{count}})",
+        "delete_selected_title": "Delete songs",
+        "delete_selected_message": "Remove {{count}} songs from this playlist?",
+        "delete_selected_desc": "Only removes them from this playlist; the song files are kept."
     },
     "playback": {
         "queue_title": "Play Queue",

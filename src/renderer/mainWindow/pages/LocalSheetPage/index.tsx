@@ -8,7 +8,7 @@ import {
 } from 'react';
 import { useParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
-import { Heart, ListMusic, FolderPlus } from 'lucide-react';
+import { Heart, ListMusic, FolderPlus, Trash2 } from 'lucide-react';
 import { RequestStatus } from '@common/constant';
 import { isSameMedia } from '@common/mediaKey';
 import appConfig from '@infra/appConfig/renderer';
@@ -122,6 +122,26 @@ export default function LocalSheetPage() {
             musicItems: filteredList as IMusic.IMusicItem[],
         });
     }, [filteredList]);
+
+    // ── 批量删除选中 ──
+    const selectedItems = useMemo(
+        () => filteredList.filter((item) => selectedIds.has(item.id)),
+        [filteredList, selectedIds],
+    );
+
+    const handleDeleteSelected = useCallback(() => {
+        if (!id || selectedItems.length === 0) return;
+        showModal('ConfirmModal', {
+            title: t('playlist.delete_selected_title'),
+            message: t('playlist.delete_selected_message', { count: selectedItems.length }),
+            description: t('playlist.delete_selected_desc'),
+            confirmDanger: true,
+            onConfirm: () => {
+                musicSheet.removeMusicFromSheet(selectedItems as IMusic.IMusicItem[], id);
+                setSelectedIds(new Set());
+            },
+        });
+    }, [id, selectedItems, t]);
 
     // ── 双击播放（遵循全局配置） ──
     const handleRowDoubleClick = useCallback(
@@ -245,6 +265,17 @@ export default function LocalSheetPage() {
                     >
                         {t('playlist.add_to_sheet_menu')}
                     </Button>
+                    {selectedIds.size > 0 && (
+                        <Button
+                            variant="secondary"
+                            size="md"
+                            danger
+                            icon={<Trash2 size={16} />}
+                            onClick={handleDeleteSelected}
+                        >
+                            {t('playlist.delete_selected', { count: selectedIds.size })}
+                        </Button>
+                    )}
                 </SongToolbar>
             </div>
 

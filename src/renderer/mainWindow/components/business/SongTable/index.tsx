@@ -352,6 +352,10 @@ export function SongTable({
 
     // ── Shift 多选锚点 ──
     const lastClickIndexRef = useRef<number>(-1);
+    // 锚点可能因外部删改而越界，数据长度变化时重置
+    useEffect(() => {
+        lastClickIndexRef.current = -1;
+    }, [data.length]);
 
     // ── 频繁变化值存入 ref，避免 virtuosoComponents 依赖频繁重建 ──
     const dataRef = useRef(data);
@@ -605,7 +609,9 @@ export function SongTable({
                             : new Set<string>();
                     const currentData = dataRef.current;
                     for (let i = start; i <= end; i++) {
-                        nextIds.add(currentData[i].id);
+                        // 数据可能已被外部改短（如批量删除），锚点索引会越界
+                        const target = currentData[i];
+                        if (target) nextIds.add(target.id);
                     }
                 } else {
                     // 普通点击: 单选
