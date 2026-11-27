@@ -1,6 +1,6 @@
 {
-    "name": "music-desktop",
-    "productName": "Music",
+    "name": "musicfree-desktop",
+    "productName": "MusicFree",
     "version": "1.0.0-beta.5",
     "description": "一个插件化的音乐播放器",
     "main": ".webpack/main",
@@ -22,7 +22,7 @@
     "keywords": [
         "music",
         "player",
-        "Music",
+        "MusicFree",
         "electron",
         "plugin"
     ],

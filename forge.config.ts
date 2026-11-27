@@ -55,14 +55,14 @@ const config: ForgeConfig = {
         asar: {
             unpack: '**/node_modules/{sharp,@img}/**/*',
         },
-        appBundleId: 'com.piracola.music',
+        appBundleId: 'com.piracola.musicfree',
         icon: path.resolve(__dirname, 'res/logo'),
-        executableName: 'Music',
+        executableName: 'MusicFree',
         extraResource: [path.resolve(__dirname, 'res')],
         protocols: [
             {
-                name: 'Music',
-                schemes: ['music', 'musicfree'],
+                name: 'MusicFree',
+                schemes: ['musicfree'],
             },
         ],
         // 必须在 afterCopy 阶段（此时资源还是散文件），asar 打包在它之后
@@ -86,15 +86,15 @@ const config: ForgeConfig = {
         }),
         new MakerDeb({
             options: {
-                bin: 'Music',
-                mimeType: ['x-scheme-handler/music'],
+                bin: 'MusicFree',
+                mimeType: ['x-scheme-handler/musicfree'],
             },
         }),
         // 第二个参数是 platforms；传空数组即禁用（rpm 与 deb 在 CI 中并发写同一临时目录会互相踩踏）
         new MakerRpm(
             {
                 options: {
-                    bin: 'Music',
+                    bin: 'MusicFree',
                 },
             },
             [],

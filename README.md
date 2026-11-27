@@ -1,6 +1,6 @@
 <div align="center">
 
-# Music
+# MusicFree
 
 **大道至简**
 
@@ -13,7 +13,7 @@
 > [!IMPORTANT]
 > **关于本项目**
 >
-> Music 是基于 [MusicFreeDesktop](https://github.com/maotoumao/MusicFreeDesktop) 二次开发的个人维护版本，遵循 [AGPL 3.0](./LICENSE) 协议。
+> MusicFree 是基于 [MusicFreeDesktop](https://github.com/maotoumao/MusicFreeDesktop) 二次开发的个人维护版本，遵循 [AGPL 3.0](./LICENSE) 协议。
 >
 > 1. 界面、插件管理、播放与构建流程在本仓库中均有修改，代码出处见上方原项目链接
 > 2. 本仓库**只包含播放器本体**，不包含任何音源插件

@@ -45,13 +45,14 @@ if (process.platform === 'win32') {
     }
 }
 
-// ─── Phase 0.1: 旧版数据目录迁移（MusicFree → Music） ───
-// 应用更名后 userData 默认目录随之变化，首次启动时把旧目录整体改名，
-// 保证设置、歌单、插件与登录态不丢。迁移失败则按全新目录运行。
+// ─── Phase 0.1: 旧版数据目录迁移（Music → MusicFree） ───
+// 上一版曾把应用改名为 Music，userData 目录随之变成 Music；现在改回 MusicFree，
+// 首次启动时把 Music 目录整体改名回来，保证设置、歌单、插件与登录态不丢。
+// 迁移失败则按全新目录运行。
 if (!isPortable) {
     try {
-        const legacyUserData = path.join(app.getPath('appData'), 'MusicFree');
-        const currentUserData = path.join(app.getPath('appData'), 'Music');
+        const legacyUserData = path.join(app.getPath('appData'), 'Music');
+        const currentUserData = path.join(app.getPath('appData'), 'MusicFree');
         if (fs.existsSync(legacyUserData) && !fs.existsSync(currentUserData)) {
             fs.renameSync(legacyUserData, currentUserData);
         }
@@ -167,9 +168,9 @@ async function bootstrapInfra(windowManager: IWindowManager) {
     pluginManager.registerBuiltinPlugin(localPluginDefine, LOCAL_PLUGIN_HASH);
 }
 
-/** 从命令行参数中提取 deep link（music:// 与兼容的 musicfree://） */
+/** 从命令行参数中提取 deep link（musicfree://） */
 function findDeepLink(argv: string[]): string | undefined {
-    return argv.find((arg) => arg.startsWith('music:') || arg.startsWith('musicfree:'));
+    return argv.find((arg) => arg.startsWith('musicfree:'));
 }
 
 /** 根据持久化配置恢复窗口状态 */

@@ -10,6 +10,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ---
 
+## Unreleased
+
+### 变更
+
+- 应用名改回 **MusicFree**（可执行文件名、安装包名、安装目录、窗口标题、托盘与界面品牌）：上一版改名为 `Music.exe` 后全新哈希触发 Defender 启发式误报（`Trojan:Win32/FakeFolder!pz`），换回旧名字规避。旧版 `Music` 的 userData 目录会在首次启动时自动迁回。`music://` 协议一并移除，仅保留 `musicfree://`。
+
 ## 1.0.0-beta.5 - 2026-11-11 · 预发布 Pre-release
 
 ### 变更

@@ -52,7 +52,7 @@ export default function Sidebar() {
     return (
         <aside className="l-sidebar">
             {/* ── 品牌名 ── */}
-            <div className="l-sidebar__brand">Music</div>
+            <div className="l-sidebar__brand">MusicFree</div>
 
             {/* ── 导航列表 ── */}
             <nav className="l-sidebar__nav" aria-label={t('app.nav_main')}>
