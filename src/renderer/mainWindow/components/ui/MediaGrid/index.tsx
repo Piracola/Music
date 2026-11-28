@@ -2,7 +2,6 @@ import React, {
     useRef,
     useCallback,
     useEffect,
-    useMemo,
     type MouseEvent as ReactMouseEvent,
     type ReactNode,
 } from 'react';
@@ -55,36 +54,6 @@ export interface MediaGridProps {
     placeholderIcon?: ReactNode;
     /** 额外 className */
     className?: string;
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// 无封面占位：按歌单名生成固定色块
-//
-// 酷我对没自定义过封面、又取不到首曲专辑图的歌单（如「音乐电台」）一张图都不给。
-// 全用默认图会是一片灰，看不出是哪张；这里按标题算一个稳定的色相，同名永远同色。
-// ────────────────────────────────────────────────────────────────────────────
-
-/**
- * 标题 → 稳定色相（0~359）。
- *
- * 直接 `hash % 360` 会让长短相近的中文歌单名挤在同一段色相里
- * （实测「音乐电台 / 未命名歌单 / 英文」全落在 262~280 的紫红区），
- * 所以先乘黄金角 137 再取模，把哈希位摊到整个色环。
- */
-function hueOf(text: string): number {
-    let hash = 0;
-    for (let i = 0; i < text.length; i++) {
-        hash = (hash << 5) - hash + text.charCodeAt(i);
-        hash |= 0;
-    }
-    return Math.abs(hash * 137) % 360;
-}
-
-/** 取标题的首个字（含 emoji / 中日韩字符） */
-function firstGlyph(text: string): string {
-    const trimmed = text.trim();
-    if (!trimmed) return '';
-    return Array.from(trimmed)[0] ?? '';
 }
 
 /**
@@ -231,25 +200,6 @@ const MediaCard = React.memo(function MediaCard({
         [item, onPlayClick],
     );
 
-    // 无封面 → 按标题名生成的色块（自定义 fallback 优先）
-    const colorFallback = useMemo(() => {
-        if (placeholderIcon) return placeholderIcon;
-        // title 为空串时用 id 兜底，否则所有空标题卡片会撞成同一个色相
-        const seed = item.title || String(item.id ?? '');
-        const glyph = firstGlyph(item.title ?? '');
-        const hue = hueOf(seed);
-        return (
-            <span
-                className="media-card__color-cover"
-                style={{
-                    background: `linear-gradient(145deg, hsl(${hue} 46% 42%), hsl(${(hue + 38) % 360} 42% 26%))`,
-                }}
-            >
-                {glyph}
-            </span>
-        );
-    }, [item.title, item.id, placeholderIcon]);
-
     return (
         <div className="media-card" onClick={handleClick} onContextMenu={handleContextMenu}>
             {/* 封面 */}
@@ -259,7 +209,7 @@ const MediaCard = React.memo(function MediaCard({
                     alt={item.title}
                     rounded="sm"
                     size="auto"
-                    fallback={colorFallback}
+                    fallback={placeholderIcon}
                     className="media-card__cover"
                 />
 

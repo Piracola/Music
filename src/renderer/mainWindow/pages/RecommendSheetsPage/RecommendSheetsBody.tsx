@@ -38,9 +38,21 @@ export function RecommendSheetsBody({ pluginHash }: RecommendSheetsBodyProps) {
     );
 
     // 条目自带封面的标签组 → 概览页里直接平铺成卡片分区
-    const cardGroups = useMemo(
+    const cardGroupSource = useMemo(
         () => (tags?.data ?? []).filter((group) => (group.data ?? []).some((item) => item.artwork)),
         [tags],
+    );
+
+    // 卡片分区同样剔掉零曲目歌单（列表侧的过滤在 useRecommendSheets 里）
+    const cardGroups = useMemo(
+        () =>
+            cardGroupSource
+                .map((group) => ({
+                    ...group,
+                    data: (group.data ?? []).filter((item) => item.worksNum !== 0),
+                }))
+                .filter((group) => group.data.length > 0),
+        [cardGroupSource],
     );
 
     // 卡片分区已经在页面上铺开了，就不该再作为「筛选标签」出现
@@ -48,9 +60,9 @@ export function RecommendSheetsBody({ pluginHash }: RecommendSheetsBodyProps) {
         if (!tags) return tags;
         return {
             ...tags,
-            data: (tags.data ?? []).filter((group) => !cardGroups.includes(group)),
+            data: (tags.data ?? []).filter((group) => !cardGroupSource.includes(group)),
         };
-    }, [tags, cardGroups]);
+    }, [tags, cardGroupSource]);
 
     const handleTagChange = useCallback((tag: IMedia.IUnique) => {
         setSelectedTag(tag);

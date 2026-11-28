@@ -2,10 +2,14 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { RequestStatus } from '@common/constant';
 import pluginManager from '@infra/pluginManager/renderer';
 
+/** 零曲目歌单被剔掉后单次最多往后追这么多页，防止插件一直返回「还有下一页但没东西」 */
+const MAX_SKIP_PAGES = 10;
+
 /**
  * useRecommendSheets — 获取推荐歌单列表 hook
  *
  * 支持分页加载。当 tag 变更时，自动重置并加载首页。
+ * 歌曲数为 0 的歌单不展示（点进去是空列表），因此一页被筛空时会自动往后翻。
  */
 export function useRecommendSheets(pluginHash: string, tag: IMedia.IUnique | null) {
     const [sheets, setSheets] = useState<IMusic.IMusicSheetItem[]>([]);
@@ -23,22 +27,36 @@ export function useRecommendSheets(pluginHash: string, tag: IMedia.IUnique | nul
             setRequestStatus(RequestStatus.Pending);
 
             try {
-                const result = await pluginManager.callPluginMethod({
-                    hash: pluginHash,
-                    method: 'getRecommendSheetsByTag',
-                    args: [fetchTag, page],
-                });
+                let currentPage = page;
+                let collected: IMusic.IMusicSheetItem[] = [];
+                let ended = true;
 
-                // 检查 tag 是否已经变化
-                if (tagIdRef.current !== fetchTag.id) return;
+                for (let skipped = 0; ; skipped += 1) {
+                    const result = await pluginManager.callPluginMethod({
+                        hash: pluginHash,
+                        method: 'getRecommendSheetsByTag',
+                        args: [fetchTag, currentPage],
+                    });
 
-                const resData = result?.data ?? [];
-                const resIsEnd = result?.isEnd ?? true;
+                    // 检查 tag 是否已经变化
+                    if (tagIdRef.current !== fetchTag.id) return;
 
-                setSheets((prev) => (isFirstPage ? resData : [...prev, ...resData]));
-                setIsEnd(resIsEnd);
+                    collected = [
+                        ...collected,
+                        ...((result?.data ?? []) as IMusic.IMusicSheetItem[]).filter(
+                            (item) => item.worksNum !== 0,
+                        ),
+                    ];
+                    ended = result?.isEnd ?? true;
+
+                    if (collected.length > 0 || ended || skipped >= MAX_SKIP_PAGES) break;
+                    currentPage += 1;
+                }
+
+                setSheets((prev) => (isFirstPage ? collected : [...prev, ...collected]));
+                setIsEnd(ended);
                 setRequestStatus(RequestStatus.Done);
-                pageRef.current = page;
+                pageRef.current = currentPage;
             } catch {
                 if (tagIdRef.current !== fetchTag.id) return;
                 setRequestStatus(RequestStatus.Error);

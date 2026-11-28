@@ -55,6 +55,14 @@ export default function SheetPage() {
     const { sheetItem, musicList, requestStatus, isEnd, loadMore, retry } =
         useSheetDetail(originalItem);
 
+    // 歌单自己没封面时用第一首歌的封面顶上：不少插件（含酷我的账号歌单）
+    // 对没设过封面的歌单不给图，但曲目里带着专辑图，直接借来当歌单封面即可。
+    const headerItem = useMemo<IMusic.IMusicSheetItem>(() => {
+        if (sheetItem.artwork) return sheetItem;
+        const firstArtwork = musicList.find((item) => item.artwork)?.artwork;
+        return firstArtwork ? { ...sheetItem, artwork: firstArtwork } : sheetItem;
+    }, [sheetItem, musicList]);
+
     // ── 本地搜索 ──
     const [searchValue, setSearchValue] = useState('');
     const deferredSearch = useDeferredValue(searchValue);
@@ -111,19 +119,20 @@ export default function SheetPage() {
         showModal('AddMusicToSheetModal', { musicItems: musicList });
     }, [musicList]);
 
-    const isStarred = useIsSheetStarred(sheetItem);
+    // 用补过封面的 headerItem 收藏：本地歌单直接存下首曲封面，之后也有图
+    const isStarred = useIsSheetStarred(headerItem);
 
     const handleToggleStar = useCallback(() => {
         if (isStarred) {
-            musicSheet.unstarMusicSheet(sheetItem);
+            musicSheet.unstarMusicSheet(headerItem);
         } else {
-            musicSheet.starMusicSheet(sheetItem);
+            musicSheet.starMusicSheet(headerItem);
         }
-    }, [isStarred, sheetItem]);
+    }, [isStarred, headerItem]);
 
     return (
         <div className="p-sheet">
-            <MusicSheetHeader musicSheet={sheetItem} />
+            <MusicSheetHeader musicSheet={headerItem} />
 
             <div className="p-sheet__toolbar">
                 <SongToolbar
