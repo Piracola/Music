@@ -20,7 +20,7 @@ class DatabaseInfra implements IDatabaseProvider {
 
     /**
      * 初始化数据库连接并执行 schema 迁移。
-     * 应在 appConfig 之后、musicSheet / downloadManager 之前调用。
+     * 应在 appConfig 之后、playlist / downloadManager 之前调用。
      */
     public setup() {
         if (this.isSetup) return;
@@ -64,7 +64,7 @@ class DatabaseInfra implements IDatabaseProvider {
         const migrations: Array<(db: Database.Database) => void> = [
             // ─── v0 → v1: 初始 schema ───
             (db) => {
-                // musicSheet 模块的表
+                // playlist 模块的表
                 db.exec(`
                     CREATE TABLE IF NOT EXISTS music_sheets (
                         id          TEXT PRIMARY KEY,
@@ -206,6 +206,18 @@ class DatabaseInfra implements IDatabaseProvider {
                         ON local_music(scan_folder_id);
                     CREATE INDEX IF NOT EXISTS idx_local_music_identity
                         ON local_music(platform, music_id);
+                `);
+            },
+
+            // ─── v5 → v6: local_music 增加编码参数；codec 为 NULL 的已有歌曲由扫描补录 ───
+            (db) => {
+                db.exec(`
+                    ALTER TABLE local_music ADD COLUMN codec TEXT;
+                    ALTER TABLE local_music ADD COLUMN lossless INTEGER;
+                    ALTER TABLE local_music ADD COLUMN bitrate INTEGER;
+                    ALTER TABLE local_music ADD COLUMN sample_rate INTEGER;
+                    ALTER TABLE local_music ADD COLUMN bits_per_sample INTEGER;
+                    ALTER TABLE local_music ADD COLUMN channels INTEGER;
                 `);
             },
         ];

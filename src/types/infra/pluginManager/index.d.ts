@@ -54,6 +54,24 @@ export interface IPluginCacheData {
     plugins: IPlugin.IPluginDelegate[];
 }
 
+/**
+ * 安装插件的结果。upToDate 表示没有安装是因为已装有内容完全相同的插件，或已装版本高于新版本
+ * （版本相同但内容不同时照常安装）；failed 为插件列表（.json）中真正安装失败的数量（不含 upToDate）。
+ */
+export interface IInstallPluginResult {
+    success: boolean;
+    upToDate?: boolean;
+    failed?: number;
+    message?: string;
+}
+
+/** 单个插件更新结果；upToDate 表示没有可用的新版本，其余失败（下载、解析等）不带此标记 */
+export interface IPluginUpdateResult {
+    success: boolean;
+    upToDate?: boolean;
+    message?: string;
+}
+
 /** 插件元信息存储结构 */
 export type IPluginMetaAll = Record<string, IPlugin.IPluginMeta>;
 

@@ -17,7 +17,7 @@
  *   Any window / Main Process  ──→  Main Window Renderer
  */
 
-import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
+import type { IMusicItemSlim } from '@appTypes/infra/playlist';
 import type { PlayerState, RepeatMode } from '@common/constant';
 import type { IParsedLrcItem } from '@common/lyricParser';
 
@@ -32,6 +32,8 @@ export interface IAppState {
     playerState: PlayerState;
     repeatMode: RepeatMode;
     currentLrc: IParsedLrcItem | null;
+    /** 下一句歌词（当前句之后；尚未到第一句时为第一句） */
+    nextLrc: IParsedLrcItem | null;
     progress: { currentTime: number; duration: number };
     isFavorite: boolean;
 }

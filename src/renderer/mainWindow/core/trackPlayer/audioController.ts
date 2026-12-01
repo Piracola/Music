@@ -7,7 +7,7 @@
  */
 import EventEmitter from 'eventemitter3';
 import Hls from 'hls.js';
-import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
+import type { IMusicItemSlim } from '@appTypes/infra/playlist';
 import { PlayerState, ErrorReason } from '@common/constant';
 import requestForwarder from '@infra/requestForwarder/renderer';
 
@@ -32,8 +32,10 @@ export interface IAudioControllerEvents {
 
 /** 音频控制器接口 — 所有实现必须遵守 */
 export interface IAudioController extends EventEmitter<IAudioControllerEvents> {
-    /** 预准备（设置 MediaSession metadata，清空旧音源） */
-    prepareTrack(musicItem: IMusicItemSlim): void;
+    /** 设置系统媒体信息（MediaSession metadata） */
+    setMetadata(musicItem: IMusicItemSlim | IMusic.IMusicItem): void;
+    /** 预准备（清空旧音源） */
+    prepareTrack(): void;
     /** 设置音源并可选自动播放 */
     setTrackSource(source: IPlugin.IMediaSourceResult, musicItem: IMusic.IMusicItem): void;
     play(): void;
@@ -47,7 +49,12 @@ export interface IAudioController extends EventEmitter<IAudioControllerEvents> {
     setSinkId(deviceId: string): Promise<void>;
 
     readonly playerState: PlayerState;
+    /** 有可用音源（已挂载或正在加载）；音源报错后为 false，需重新解析 */
     readonly hasSource: boolean;
+    /** 用户是否要求播放：音源加载中时为排队的播放指令，否则为是否正在播放 */
+    readonly isPlayRequested: boolean;
+    /** 当前播放位置（秒）：音源加载中时为排队的定位，没有则为 0 */
+    readonly position: number;
 }
 
 // ─── WebAudioController 实现 ───
@@ -56,14 +63,36 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     private audio: HTMLAudioElement;
     private hls: Hls | null = null;
     private _playerState: PlayerState = PlayerState.None;
-    private _sourceId = 0; // fetch 竞态守卫
+    /** 每次释放音源自增，异步返回的旧音源据此丢弃 */
+    private _sourceId = 0;
     private _currentBlobUrl: string | null = null; // 追踪 blob URL 防止内存泄漏
+    /** 降级 fetch 进行中：音源已确定，尚未挂到 audio 上 */
+    private _sourcePending = false;
+    private _fetchAbort: AbortController | null = null;
+    /** 音源挂载前收到的播放 / 定位指令，挂载后执行 */
+    private _playWhenReady = false;
+    private _seekWhenReady: number | null = null;
+    /** 当前音源已报错，不可复用 */
+    private _sourceFailed = false;
 
     get playerState(): PlayerState {
         return this._playerState;
     }
 
     get hasSource(): boolean {
+        return !this._sourceFailed && (this._sourcePending || this.isAttached);
+    }
+
+    /** 是否要求播放：play() / pause() 调用后立即反映，不等播放事件（缓冲中也算要求播放） */
+    get isPlayRequested(): boolean {
+        return this._sourcePending ? this._playWhenReady : !this.audio.paused;
+    }
+
+    get position(): number {
+        return this._sourcePending ? (this._seekWhenReady ?? 0) : this.audio.currentTime;
+    }
+
+    private get isAttached(): boolean {
         return !!this.audio.src && this.audio.src !== location.href;
     }
 
@@ -75,24 +104,33 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.bindEvents();
     }
 
-    prepareTrack(musicItem: IMusicItemSlim): void {
-        navigator.mediaSession.metadata = new MediaMetadata({
+    setMetadata(musicItem: IMusicItemSlim | IMusic.IMusicItem): void {
+        const info = {
             title: musicItem.title,
             artist: musicItem.artist,
             album: musicItem.album ?? undefined,
-            artwork: musicItem.artwork ? [{ src: musicItem.artwork }] : undefined,
-        });
+        };
+        try {
+            navigator.mediaSession.metadata = new MediaMetadata({
+                ...info,
+                artwork: musicItem.artwork ? [{ src: musicItem.artwork }] : undefined,
+            });
+        } catch {
+            // 封面地址无法解析为 URL 时构造会抛错，退化为不带封面
+            navigator.mediaSession.metadata = new MediaMetadata(info);
+        }
+    }
+
+    prepareTrack(): void {
         this.setPlayerState(PlayerState.None);
-        this.audio.src = '';
-        this.audio.removeAttribute('src');
+        this.releaseSource();
         navigator.mediaSession.playbackState = 'none';
     }
 
     setTrackSource(source: IPlugin.IMediaSourceResult, _musicItem: IMusic.IMusicItem): void {
-        this.destroyHls();
-        this.revokeBlobUrl();
+        this.releaseSource();
         this.setPlayerState(PlayerState.None);
-        const sourceId = ++this._sourceId;
+        const sourceId = this._sourceId;
 
         // 从 URL 的 userinfo 部分提取 Basic Auth（如 http://user:pass@host/...）
         const { cleanUrl: url, authHeader } = this.extractBasicAuth(source.url!);
@@ -130,16 +168,29 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
                 return;
             }
             // 代理不可用，降级到 fetch
-            fetch(url, { method: 'GET', headers })
+            this._sourcePending = true;
+            this._fetchAbort = new AbortController();
+            fetch(url, { method: 'GET', headers, signal: this._fetchAbort.signal })
                 .then((res) => res.blob())
                 .then((blob) => {
-                    // 竞态守卫：fetch 期间可能已切歌
                     if (this._sourceId !== sourceId) return;
+                    this._sourcePending = false;
+                    this._fetchAbort = null;
                     this._currentBlobUrl = URL.createObjectURL(blob);
                     this.audio.src = this._currentBlobUrl;
+                    if (this._seekWhenReady !== null) {
+                        this.audio.currentTime = this._seekWhenReady;
+                        this._seekWhenReady = null;
+                    }
+                    if (this._playWhenReady) {
+                        this._playWhenReady = false;
+                        this.audio.play().catch(() => {});
+                    }
                 })
                 .catch((err) => {
                     if (this._sourceId !== sourceId) return;
+                    this._sourcePending = false;
+                    this._fetchAbort = null;
                     this.emit('error', ErrorReason.EmptyResource, err);
                 });
             return;
@@ -149,19 +200,26 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     }
 
     play(): void {
-        if (this.hasSource) {
+        if (this._sourcePending) {
+            this._playWhenReady = true;
+        } else if (this.isAttached) {
             this.audio.play().catch(() => {});
         }
     }
 
     pause(): void {
-        if (this.hasSource) {
+        if (this._sourcePending) {
+            this._playWhenReady = false;
+        } else if (this.isAttached) {
             this.audio.pause();
         }
     }
 
     seekTo(seconds: number): void {
-        if (this.hasSource && isFinite(seconds)) {
+        if (!isFinite(seconds)) return;
+        if (this._sourcePending) {
+            this._seekWhenReady = seconds;
+        } else if (this.isAttached) {
             this.audio.currentTime = Math.min(seconds, this.audio.duration || Infinity);
         }
     }
@@ -181,15 +239,12 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
 
     reset(): void {
         this.setPlayerState(PlayerState.None);
-        this.revokeBlobUrl();
-        this.audio.src = '';
-        this.audio.removeAttribute('src');
+        this.releaseSource();
         navigator.mediaSession.metadata = null;
         navigator.mediaSession.playbackState = 'none';
     }
 
     destroy(): void {
-        this.destroyHls();
         this.reset();
         this.removeAllListeners();
     }
@@ -208,6 +263,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         };
 
         this.audio.onerror = (event) => {
+            this._sourceFailed = true;
             this.setPlayerState(PlayerState.Paused);
             this.emit('error', ErrorReason.EmptyResource, event);
         };
@@ -236,6 +292,21 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         };
     }
 
+    /** 释放当前音源（中止进行中的 fetch，销毁 HLS，回收 Blob URL）并使其异步结果失效 */
+    private releaseSource(): void {
+        this._sourceId++;
+        this._fetchAbort?.abort();
+        this._fetchAbort = null;
+        this._sourcePending = false;
+        this._playWhenReady = false;
+        this._seekWhenReady = null;
+        this._sourceFailed = false;
+        this.destroyHls();
+        this.revokeBlobUrl();
+        this.audio.src = '';
+        this.audio.removeAttribute('src');
+    }
+
     private setPlayerState(state: PlayerState): void {
         if (this._playerState !== state) {
             this._playerState = state;
@@ -252,6 +323,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
 
         this.hls.on(Hls.Events.ERROR, (_event: any, data: any) => {
             if (data.fatal) {
+                this._sourceFailed = true;
                 this.emit('error', ErrorReason.EmptyResource, data);
             }
         });

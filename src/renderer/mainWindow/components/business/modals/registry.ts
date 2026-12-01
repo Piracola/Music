@@ -15,9 +15,9 @@ import PluginUserVariableModal from './PluginModal/PluginUserVariableModal';
 import PluginDescriptionModal from './PluginModal/PluginDescriptionModal';
 import PluginSubscriptionModal from './PluginModal/PluginSubscriptionModal';
 import PluginSourceRedirectModal from './PluginModal/PluginSourceRedirectModal';
-import AddMusicToSheetModal from './AddMusicToSheetModal';
-import CreateSheetModal from './CreateSheetModal';
-import RenameSheetModal from './RenameSheetModal';
+import AddMusicToPlaylistModal from './AddMusicToPlaylistModal';
+import CreatePlaylistModal from './CreatePlaylistModal';
+import RenamePlaylistModal from './RenamePlaylistModal';
 import TextModal from './TextModal';
 import SearchLyricModal from './SearchLyricModal';
 import ScanFolderModal from './ScanFolderModal';
@@ -26,6 +26,7 @@ import UpdateModal from './UpdateModal';
 import BackupProgressModal from './BackupProgressModal';
 import LegacyMigrationModal from './LegacyMigrationModal';
 import EditMusicMetaModal from './EditMusicMetaModal';
+import MusicInfoModal from './MusicInfoModal';
 
 export const modalRegistry = {
     ExampleModal,
@@ -36,9 +37,9 @@ export const modalRegistry = {
     PluginDescriptionModal,
     PluginSubscriptionModal,
     PluginSourceRedirectModal,
-    AddMusicToSheetModal,
-    CreateSheetModal,
-    RenameSheetModal,
+    AddMusicToPlaylistModal: AddMusicToPlaylistModal,
+    CreatePlaylistModal: CreatePlaylistModal,
+    RenamePlaylistModal: RenamePlaylistModal,
     TextModal,
     SearchLyricModal,
     ScanFolderModal,
@@ -47,4 +48,5 @@ export const modalRegistry = {
     BackupProgressModal,
     LegacyMigrationModal,
     EditMusicMetaModal,
+    MusicInfoModal,
 } as const;

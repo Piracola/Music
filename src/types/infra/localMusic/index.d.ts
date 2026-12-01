@@ -1,4 +1,17 @@
-import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
+import type { IMusicItemSlim } from '@appTypes/infra/playlist';
+
+/** 本地音频文件的编码参数（缺失项表示未知） */
+export interface IAudioFormat {
+    /** 编码短名，如 FLAC、MP3、AAC、ALAC */
+    codec?: string;
+    lossless?: boolean;
+    /** 码率（bps） */
+    bitrate?: number;
+    /** 采样率（Hz） */
+    sampleRate?: number;
+    bitsPerSample?: number;
+    channels?: number;
+}
 
 /**
  *
@@ -20,6 +33,13 @@ export interface ILocalMusicItem extends IMusicItemSlim {
     scanFolderId: string;
     /** 入库时间 */
     createdAt: number;
+    /** 编码短名；NULL 表示尚未解析，空字符串表示已解析但未识别 */
+    codec: string | null;
+    lossless: number | null;
+    bitrate: number | null;
+    sampleRate: number | null;
+    bitsPerSample: number | null;
+    channels: number | null;
 }
 
 /** 扫描文件夹 */
@@ -54,10 +74,19 @@ export interface IFileInfo {
     mtime: number;
 }
 
+/** 目录发现结果 */
+export interface IDiscoverResult {
+    files: IFileInfo[];
+    /** 读取失败的目录（无权限、设备已断开等） */
+    unreadableDirs: string[];
+}
+
 /** 增量 diff 结果 */
 export interface IDiffResult {
     added: IFileInfo[];
     changed: IFileInfo[];
     removed: string[];
     unchanged: number;
+    /** 未变更但尚未解析编码参数（codec 为 NULL）的文件路径 */
+    missingFormat: string[];
 }

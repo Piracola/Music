@@ -20,13 +20,16 @@ import axios from 'axios';
 import type { IWindowManager } from '@appTypes/main/windowManager';
 import type {
     ICallPluginMethodParams,
+    IInstallPluginResult,
     IPluginMetaAll,
+    IPluginUpdateResult,
     IWebLoginResult,
 } from '@appTypes/infra/pluginManager';
 import {
     IPC_CALL_PLUGIN_METHOD,
     IPC_INSTALL_PLUGIN,
     IPC_UNINSTALL_PLUGIN,
+    IPC_UNINSTALL_ALL_PLUGINS,
     IPC_UPDATE_PLUGIN,
     IPC_UPDATE_ALL_PLUGINS,
     IPC_GET_ALL_PLUGINS,
@@ -48,10 +51,15 @@ import {
     type ISandboxOptions,
 } from './pluginSandbox';
 import { PluginStorage } from './pluginStorage';
-import { methodNormalizers } from './normalizer';
+import {
+    methodNormalizers,
+    PLAYLIST_METHOD_FALLBACKS,
+    toInternalMethodName,
+    toPluginSearchType,
+} from './normalizer';
 import type { IAppConfigReader } from '@appTypes/infra/appConfig';
 import type { IMediaMetaProvider } from '@appTypes/infra/mediaMeta';
-import type { IMusicItemProvider } from '@appTypes/infra/musicSheet';
+import type { IMusicItemProvider } from '@appTypes/infra/playlist';
 import { getLyricAdapter, type IGetLyricParams } from './getLyricAdapter';
 import { getMediaSourceAdapter, type IGetMediaSourceAdapterParams } from './getMediaSourceAdapter';
 import { openWebLogin } from './webLogin';
@@ -65,6 +73,11 @@ interface ILoadedPlugin {
     hash: string;
     /** 可序列化的代理对象 */
     delegate: IPlugin.IPluginDelegate;
+}
+
+/** 是否为 http(s) 地址（与安装时判断远程地址的方式一致） */
+function isHttpUrl(value: string): boolean {
+    return value.startsWith('http://') || value.startsWith('https://');
 }
 
 class PluginManager {
@@ -206,7 +219,7 @@ class PluginManager {
      * 安装插件：支持 URL（http/https）、本地 .js 文件、或包含 plugins 数组的 .json 文件。
      * JSON 格式：{ plugins: [{ url: "https://..." }, ...] }
      */
-    public async installPlugin(urlOrPath: string): Promise<{ success: boolean; message?: string }> {
+    public async installPlugin(urlOrPath: string): Promise<IInstallPluginResult> {
         // JSON 批量安装支持
         if (urlOrPath.endsWith('.json')) {
             return this.installPluginsFromJson(urlOrPath);
@@ -234,6 +247,12 @@ class PluginManager {
         ipcMain.handle(IPC_UNINSTALL_PLUGIN, async (_evt, hash: string) => {
             await this.pluginsReadyPromise;
             return this.uninstallPlugin(hash);
+        });
+
+        // 卸载全部非内建插件
+        ipcMain.handle(IPC_UNINSTALL_ALL_PLUGINS, async () => {
+            await this.pluginsReadyPromise;
+            return this.uninstallAllPlugins();
         });
 
         // 更新插件
@@ -391,7 +410,9 @@ class PluginManager {
      * 4. afterCall 标准化返回值
      */
     private async callPluginMethod(params: ICallPluginMethodParams): Promise<any> {
-        const { hash, platform, method, args } = params;
+        const { hash, platform, args } = params;
+        // 按旧方法名调用时换成对应的新名
+        const method = toInternalMethodName(params.method) as ICallPluginMethodParams['method'];
 
         // 支持通过 hash 或 platform 查找
         let loaded: ILoadedPlugin | undefined;
@@ -409,8 +430,12 @@ class PluginManager {
         const pluginPlatform = instance.platform;
         const normalizer = methodNormalizers[method];
 
-        // 检查插件是否实现了该方法
-        const methodFn = (instance as any)[method];
+        // 检查插件是否实现了该方法（歌单相关方法没有新名时改调旧名）
+        const fallback =
+            PLAYLIST_METHOD_FALLBACKS[method as keyof typeof PLAYLIST_METHOD_FALLBACKS];
+        const ownFn = (instance as any)[method];
+        const methodFn =
+            typeof ownFn === 'function' || !fallback ? ownFn : (instance as any)[fallback];
         if (typeof methodFn !== 'function') {
             // 使用默认返回值（如有）
             if (normalizer?.defaultResult) {
@@ -426,6 +451,9 @@ class PluginManager {
         if (normalizer?.beforeCall) {
             processedArgs = normalizer.beforeCall(processedArgs);
         }
+        if (method === 'search') {
+            processedArgs[2] = toPluginSearchType(processedArgs[2], instance.supportedSearchType);
+        }
 
         // 调用插件方法
         let result = await methodFn.apply(instance, processedArgs);
@@ -439,13 +467,12 @@ class PluginManager {
     }
 
     /** JSON 批量安装 */
-    private async installPluginsFromJson(
-        jsonUrlOrPath: string,
-    ): Promise<{ success: boolean; message?: string }> {
+    private async installPluginsFromJson(jsonUrlOrPath: string): Promise<IInstallPluginResult> {
         try {
             let jsonText: string;
+            const isRemote = isHttpUrl(jsonUrlOrPath);
 
-            if (jsonUrlOrPath.startsWith('http://') || jsonUrlOrPath.startsWith('https://')) {
+            if (isRemote) {
                 const resp = await axios.get(this.addRandomHash(jsonUrlOrPath), {
                     timeout: 15000,
                     responseType: 'text',
@@ -456,28 +483,43 @@ class PluginManager {
             }
 
             const jsonData = JSON.parse(jsonText);
-            const pluginUrls: string[] = (jsonData?.plugins ?? [])
+            // 网络上的插件列表只能指向网络地址，不能借它读取本机文件
+            const entries: unknown[] = jsonData?.plugins ?? [];
+            const pluginUrls: string[] = entries
                 .map((p: any) => p?.url)
-                .filter(Boolean);
+                .filter(
+                    (url: unknown): url is string =>
+                        typeof url === 'string' && url !== '' && (!isRemote || isHttpUrl(url)),
+                );
 
             if (pluginUrls.length === 0) {
-                return { success: false, message: 'No plugin URLs found in JSON' };
+                return {
+                    success: false,
+                    failed: entries.length,
+                    message: 'No plugin URLs found in JSON',
+                };
             }
 
             let installed = 0;
             let failed = 0;
+            let upToDate = 0;
             for (const url of pluginUrls) {
                 const result = await this.installSinglePlugin(url);
                 if (result.success) {
                     installed++;
                 } else {
                     failed++;
+                    if (result.upToDate) upToDate++;
                 }
             }
 
+            // 地址为空或不允许的条目没有安装，也算失败；已是最新的不算
+            const realFailed = failed - upToDate + (entries.length - pluginUrls.length);
             return {
                 success: installed > 0,
-                message: `Installed: ${installed}, Failed: ${failed}`,
+                upToDate: realFailed === 0 && upToDate === pluginUrls.length,
+                failed: realFailed,
+                message: `Installed: ${installed}, Up to date: ${upToDate}, Failed: ${realFailed}`,
             };
         } catch (err: any) {
             return { success: false, message: err?.message ?? 'Failed to parse JSON' };
@@ -485,9 +527,7 @@ class PluginManager {
     }
 
     /** 安装单个插件 */
-    private async installSinglePlugin(
-        urlOrPath: string,
-    ): Promise<{ success: boolean; message?: string }> {
+    private async installSinglePlugin(urlOrPath: string): Promise<IInstallPluginResult> {
         try {
             let code: string;
 
@@ -510,7 +550,7 @@ class PluginManager {
 
             // 检查是否已安装相同哈希的插件
             if (this.plugins.has(hash)) {
-                return { success: false, message: 'Plugin already installed' };
+                return { success: false, upToDate: true, message: 'Plugin already installed' };
             }
 
             // 写入文件
@@ -556,6 +596,7 @@ class PluginManager {
                     }
                     return {
                         success: false,
+                        upToDate: true,
                         message: `Existing version ${existingEntry.instance.version} >= ${instance.version}`,
                     };
                 }
@@ -600,9 +641,6 @@ class PluginManager {
             return { success: false, message: 'Plugin not found' };
         }
 
-        // 删除文件
-        this.removePluginFile(loaded);
-
         // 记录登录 Cookie 等用户变量：马上要删 meta 了，留一份给「换个包重新导入」用
         const platform = loaded.instance.platform;
         const vars = this.pluginMeta[hash]?.userVariables;
@@ -610,22 +648,37 @@ class PluginManager {
             this.removedVariables.set(platform, vars);
         }
 
-        // 清除存储
-        this.pluginStorage?.clearPlugin(hash);
-
-        // 清除 meta
-        delete this.pluginMeta[hash];
+        this.removePlugin(loaded);
         this.saveMeta();
-
-        // 移除记录
-        this.plugins.delete(hash);
-
         this.onPluginListChanged();
         return { success: true };
     }
 
+    /** 卸载全部非内建插件，返回卸载数量；只在最后保存一次 meta、广播一次列表变化 */
+    private uninstallAllPlugins(): number {
+        const targets = [...this.plugins.values()].filter(
+            (loaded) => !this.builtinPlugins.has(loaded.instance.platform),
+        );
+        for (const loaded of targets) {
+            this.removePlugin(loaded);
+        }
+        if (targets.length > 0) {
+            this.saveMeta();
+            this.onPluginListChanged();
+        }
+        return targets.length;
+    }
+
+    /** 删除插件文件、存储、meta 和内存记录（不保存 meta、不广播） */
+    private removePlugin(loaded: ILoadedPlugin): void {
+        this.removePluginFile(loaded);
+        this.pluginStorage?.clearPlugin(loaded.hash);
+        delete this.pluginMeta[loaded.hash];
+        this.plugins.delete(loaded.hash);
+    }
+
     /** 更新单个插件：先下载验证新版本，成功后再替换旧版本 */
-    private async updatePlugin(hash: string): Promise<{ success: boolean; message?: string }> {
+    private async updatePlugin(hash: string): Promise<IPluginUpdateResult> {
         const loaded = this.plugins.get(hash);
         if (!loaded) {
             return { success: false, message: 'Plugin not found' };
@@ -646,7 +699,7 @@ class PluginManager {
             const newHash = computeHash(newCode);
 
             if (!newHash || newHash === hash) {
-                return { success: false, message: 'No update available' };
+                return { success: false, upToDate: true, message: 'No update available' };
             }
 
             const testInstance = executePluginCode(
@@ -671,8 +724,14 @@ class PluginManager {
             ) {
                 return {
                     success: false,
+                    upToDate: true,
                     message: `Current ${loaded.instance.version} >= new ${testInstance.version}`,
                 };
+            }
+
+            // 下载期间插件可能已被卸载或被另一次更新替换
+            if (this.plugins.get(hash) !== loaded) {
+                return { success: false, message: 'Plugin not found' };
             }
 
             // 新版本验证通过，写入文件

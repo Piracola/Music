@@ -5,6 +5,7 @@
  * - 下载任务的完整生命周期管理（创建、暂停、恢复、重试、删除）
  * - 并发控制（p-queue）+ 进度节流广播
  * - DB 持久化 + 启动恢复未完成任务
+ * - 下载完成后把歌曲信息和封面写入文件标签
  * - IPC 注册
  */
 import { ipcMain } from 'electron';
@@ -28,13 +29,19 @@ import type {
     IDownloadProgress,
     DownloadStatus,
     IPluginManagerForDownload,
-    IDownloadedSheetProvider,
+    IDownloadedPlaylistProvider,
     IAddDownloadParams,
 } from '@appTypes/infra/downloadManager';
-import type { IMusicItemSlim, IMusicItemProvider } from '@appTypes/infra/musicSheet';
+import type { IMusicItemSlim, IMusicItemProvider } from '@appTypes/infra/playlist';
 import type { IMediaMetaProvider } from '@appTypes/infra/mediaMeta';
-import { IPC } from '../common/constant';
+import type { IAudioTagWriter } from '@appTypes/infra/audioTag';
+import { withShownArtwork, withoutInvalidArtwork } from '@common/musicItemToSlim';
+import { FILE_NAME_TEMPLATES, IPC } from '../common/constant';
 import { DownloadTask } from './downloadTask';
+import { fetchCover } from './fetchCover';
+
+/** 退出时等待收尾中的下载的最长时间（毫秒） */
+const DISPOSE_WAIT_MS = 3000;
 
 /** DB 行 snake_case → 业务对象 camelCase */
 function rowToTask(row: IDownloadTaskRow): IDownloadTask {
@@ -63,6 +70,7 @@ interface IQueries {
     insertTask: Database.Statement;
     updateStatus: Database.Statement;
     getTaskById: Database.Statement;
+    setTempPath: Database.Statement;
     getTasksPaginated: Database.Statement;
     getAllTasksUnpaginated: Database.Statement;
     getTaskCount: Database.Statement;
@@ -82,13 +90,18 @@ class DownloadManager {
     private db!: IDatabaseProvider;
     private pluginManager!: IPluginManagerForDownload;
     private mediaMeta!: IMediaMetaProvider;
-    private downloadedSheet!: IDownloadedSheetProvider;
+    private downloadedPlaylist!: IDownloadedPlaylistProvider;
     private musicItemProvider!: IMusicItemProvider;
+    private audioTag!: IAudioTagWriter;
 
     /** 活跃的下载任务（仅 downloading 状态） */
     private activeTasks = new Map<string, DownloadTask>();
     /** 任务世代号（每次 pause/remove 递增，用于拦截过时的 p-queue 回调） */
     private taskGeneration = new Map<string, number>();
+    /** 退出时中止写标签用的封面下载，收尾中的下载只写文字标签，尽快完成登记 */
+    private coverAbort = new AbortController();
+    /** 每个任务最近一次执行（含改名、写标签、登记），或在队列外等上一次执行结束（及重试前删除旧临时文件）的过程；结束后移除 */
+    private runs = new Map<string, Promise<void>>();
     /** 下载进度缓存（用于节流广播） */
     private progressCache = new Map<string, IDownloadProgress>();
     /** 下一个任务允许启动的最早时间戳（启动间隔闸门） */
@@ -114,8 +127,9 @@ class DownloadManager {
         windowManager: IWindowManager;
         pluginManager: IPluginManagerForDownload;
         mediaMeta: IMediaMetaProvider;
-        downloadedSheet: IDownloadedSheetProvider;
+        downloadedPlaylist: IDownloadedPlaylistProvider;
         musicItemProvider: IMusicItemProvider;
+        audioTag: IAudioTagWriter;
     }): void {
         if (this.isSetup) return;
 
@@ -124,8 +138,9 @@ class DownloadManager {
         this.windowManager = deps.windowManager;
         this.pluginManager = deps.pluginManager;
         this.mediaMeta = deps.mediaMeta;
-        this.downloadedSheet = deps.downloadedSheet;
+        this.downloadedPlaylist = deps.downloadedPlaylist;
         this.musicItemProvider = deps.musicItemProvider;
+        this.audioTag = deps.audioTag;
 
         // 初始化预编译 SQL
         this.initQueries();
@@ -153,7 +168,11 @@ class DownloadManager {
         this.isSetup = true;
     }
 
-    public dispose(): void {
+    /**
+     * 退出前调用：暂停活跃任务；正在改名、写标签或登记的执行要等它登记或清理完
+     * （否则退出后留下未登记的文件，下次继续时另存为带编号的新文件），最多等 DISPOSE_WAIT_MS。
+     */
+    public async dispose(): Promise<void> {
         this.disposed = true;
         this.broadcastProgress.cancel();
 
@@ -166,6 +185,12 @@ class DownloadManager {
         }
         this.activeTasks.clear();
         this.queue.clear();
+
+        this.coverAbort.abort();
+        const running = Array.from(this.runs.values());
+        if (running.length > 0) {
+            await Promise.race([Promise.allSettled(running), delay(DISPOSE_WAIT_MS)]);
+        }
     }
 
     // ─── 初始化 ────────────────────────
@@ -199,6 +224,8 @@ class DownloadManager {
             `),
 
             getTaskById: db.prepare('SELECT * FROM download_tasks WHERE id = ?'),
+
+            setTempPath: db.prepare('UPDATE download_tasks SET temp_path = ? WHERE id = ?'),
 
             getTasksPaginated: db.prepare(
                 'SELECT * FROM download_tasks ORDER BY created_at DESC LIMIT ? OFFSET ?',
@@ -236,7 +263,7 @@ class DownloadManager {
             (task: IDownloadTask, musicItem: IMusic.IMusicItem | null) => {
                 // 1. 写入 music_items + __downloaded__ 歌单
                 if (musicItem) {
-                    this.downloadedSheet.addMusicToDownloaded(musicItem);
+                    this.downloadedPlaylist.addMusicToDownloaded(musicItem);
                 }
 
                 // 2. 写入 mediaMeta（下载路径 + 音质）
@@ -332,8 +359,7 @@ class DownloadManager {
 
         // M1: 先检查是否存在活跃（pending/downloading/paused/error）的任务
         const existingActive = this.queries.findExistingActive.get(platform, musicId) as
-            | IDownloadTaskRow
-            | undefined;
+            IDownloadTaskRow | undefined;
         if (existingActive) return rowToTask(existingActive);
 
         // C1: 再检查是否已下载（通过 mediaMeta）
@@ -363,7 +389,8 @@ class DownloadManager {
             totalBytes: 0,
             downloadedBytes: 0,
             mediaSource: null,
-            musicItemRaw: safeStringify(musicItem),
+            // 去掉不认的封面，避免含 BigInt 等的封面让完整数据无法序列化
+            musicItemRaw: safeStringify(withoutInvalidArtwork(musicItem)),
             error: null,
             createdAt: now,
             updatedAt: now,
@@ -373,8 +400,7 @@ class DownloadManager {
         if (!this.persistTask(task)) {
             // UNIQUE 冲突 → 同一首歌已在任务表中，返回已有记录
             const existing = this.queries.findExistingActive.get(platform, musicId) as
-                | IDownloadTaskRow
-                | undefined;
+                IDownloadTaskRow | undefined;
             if (existing) return rowToTask(existing);
             throw new Error(i18n.t('download.already_in_queue'));
         }
@@ -428,11 +454,14 @@ class DownloadManager {
         if (waitMs > 0) await delay(waitMs);
     }
 
-    private enqueueTask(task: IDownloadTask): void {
+    /**
+     * @param prepare 上一次执行结束后、入队前要做的准备（如重试时删除旧临时文件）
+     */
+    private enqueueTask(task: IDownloadTask, prepare?: () => Promise<void>): void {
         // 捕获当前世代号，回调执行时比对——若不一致说明中间发生过 pause/remove
         const generation = this.taskGeneration.get(task.id) ?? 0;
 
-        this.queue.add(async () => {
+        const job = async () => {
             // 世代号不匹配 → 入队后发生过 pause/remove，跳过执行
             if ((this.taskGeneration.get(task.id) ?? 0) !== generation) return;
 
@@ -449,6 +478,8 @@ class DownloadManager {
 
             // 延迟获取媒体源：在任务真正开始执行时才获取，避免 resumeAll 过早批量请求
             let musicItem = safeParse<IMusic.IMusicItem>(task.musicItemRaw ?? '');
+            // 歌单条目的列表封面：完整数据缺封面时只用于写文件标签，不写回库（写回会覆盖下载过程中别处写入的新封面）
+            let shownArtwork: unknown;
             if (musicItem && !task.mediaSource) {
                 // slim 对象解析：插件 getMediaSource 可能依赖完整字段，从 DB 查询 raw JSON
                 if ((musicItem as any)[INTERNAL_SLIM_KEY]) {
@@ -457,6 +488,7 @@ class DownloadManager {
                         String(musicItem.id),
                     );
                     if (full) {
+                        shownArtwork = musicItem.artwork;
                         musicItem = full;
                         task.musicItemRaw = safeStringify(full);
                     }
@@ -511,9 +543,11 @@ class DownloadManager {
             // 保存原始 filePath（不含扩展名），以便 completeTransaction 失败时恢复
             const baseFilePath = task.filePath;
 
-            await dt.execute(
+            const run = dt.execute(
                 // onProgress
                 (downloadedBytes, totalBytes, speed) => {
+                    // 已中止的执行不再上报：删除后迟到的进度会把旧任务写回界面的进度缓存
+                    if (dt.isAborted) return;
                     this.progressCache.set(task.id, {
                         id: task.id,
                         downloadedBytes,
@@ -523,20 +557,35 @@ class DownloadManager {
                     this.broadcastProgress();
                 },
                 // onCompleted
-                () => {
+                async () => {
+                    // 改名期间被暂停或删除：这次的结果作废，删掉已改名的文件（恢复后重新下载）
+                    if (dt.isAborted) {
+                        await fsp.unlink(task.filePath!).catch(() => {});
+                        return;
+                    }
                     this.activeTasks.delete(task.id);
                     this.progressCache.delete(task.id);
 
-                    // 任务可能在 rename 间隙被 removeTask 删除
+                    const musicItem = safeParse<IMusic.IMusicItem>(task.musicItemRaw ?? '');
+                    if (musicItem) {
+                        await this.writeTags(
+                            task.filePath!,
+                            withShownArtwork(musicItem, shownArtwork),
+                        );
+                    }
+
+                    // 写标签期间被删除：不登记，删掉已改名的文件
                     const freshRow = this.queries.getTaskById.get(task.id);
-                    if (!freshRow) return;
+                    if (!freshRow || (this.taskGeneration.get(task.id) ?? 0) !== generation) {
+                        await fsp.unlink(task.filePath!).catch(() => {});
+                        return;
+                    }
 
                     try {
                         task.status = 'completed';
                         task.updatedAt = Date.now();
 
                         // H1: 原子事务 — 写入歌单 + mediaMeta + 删除任务行
-                        const musicItem = safeParse<IMusic.IMusicItem>(task.musicItemRaw ?? '');
                         this.completeTransaction(task, musicItem);
 
                         this.windowManager.broadcast(IPC.TASK_EVENT, {
@@ -544,12 +593,7 @@ class DownloadManager {
                             type: 'completed',
                         });
                     } catch (completeErr: any) {
-                        // 清理已 rename 的孤立文件，避免磁盘泄漏
-                        if (task.filePath) {
-                            fsp.unlink(task.filePath).catch(() => {
-                                /* ignore */
-                            });
-                        }
+                        const renamedPath = task.filePath;
                         // 恢复原始无扩展名路径，避免 retry 时产生双重扩展名
                         task.filePath = baseFilePath;
                         task.status = 'error';
@@ -566,6 +610,12 @@ class DownloadManager {
                             task,
                             type: 'error',
                         });
+                        // 先更新状态再清理已 rename 的孤立文件：等待清理期间任务可能被删除，之后不能再广播失败
+                        if (renamedPath) {
+                            await fsp.unlink(renamedPath).catch(() => {
+                                /* ignore */
+                            });
+                        }
                     }
                 },
                 // onError
@@ -584,6 +634,26 @@ class DownloadManager {
                     });
                 },
             );
+            this.runs.set(task.id, run);
+            await run;
+            if (this.runs.get(task.id) === run) this.runs.delete(task.id);
+        };
+
+        const previous = this.runs.get(task.id);
+        if (!previous && !prepare) {
+            this.queue.add(job);
+            return;
+        }
+        // 上一次执行可能还在改名或收尾，结束前不能使用同一个临时文件：在队列外等（不占并发名额），
+        // 等待本身也记入 runs，之后再次入队的执行会排在它后面
+        const waiting = (async () => {
+            await previous?.catch(() => {});
+            await prepare?.().catch(() => {});
+        })();
+        this.runs.set(task.id, waiting);
+        void waiting.then(() => {
+            if (this.runs.get(task.id) === waiting) this.runs.delete(task.id);
+            this.queue.add(job);
         });
     }
 
@@ -642,13 +712,10 @@ class DownloadManager {
         if (!row || row.status !== 'error') return;
 
         const task = rowToTask(row);
-
-        // 删除旧临时文件，确保干净重试（新 URL 可能来自不同 CDN）
-        if (task.tempPath) {
-            fsp.unlink(task.tempPath).catch(() => {
-                /* ignore */
-            });
-        }
+        // 重试换用新的临时文件：旧文件里的内容不会再被任何一次执行续传（新 URL 可能来自不同 CDN）。
+        // 文件名与建任务时的临时文件等长：首次下载能创建临时文件的，重试时也不会超长
+        const oldTempPath = task.tempPath;
+        task.tempPath = `${task.filePath}.${nanoid(task.id.length)}.downloading`;
 
         // 清空 mediaSource 强制延迟到 enqueueTask 中重新获取
         task.mediaSource = null;
@@ -657,14 +724,21 @@ class DownloadManager {
         task.downloadedBytes = 0;
         task.totalBytes = 0;
         task.updatedAt = Date.now();
-        this.updateTaskStatus(task);
-        this.enqueueTask(task);
+        // 新路径与重试状态一起写入：写入失败时任务行仍指向旧临时文件
+        this.db.getDatabase().transaction(() => {
+            this.queries.setTempPath.run(task.tempPath, task.id);
+            this.updateTaskStatus(task);
+        })();
+        // 旧临时文件在上一次执行结束后删除，删不掉只会留下一个不再使用的文件
+        this.enqueueTask(task, async () => {
+            if (oldTempPath) await fsp.unlink(oldTempPath).catch(() => {});
+        });
         this.windowManager.broadcast(IPC.TASK_EVENT, { task, type: 'status-changed' });
     }
 
     /**
      * 删除活跃下载任务（pending/downloading/paused/error）。
-     * - 中止活跃下载 + 删除临时文件 + 从 DB 删除
+     * - 中止活跃下载 + 从 DB 删除并通知 + 清理临时文件
      */
     private async removeTask(taskId: string): Promise<void> {
         // 先中止活跃下载
@@ -680,6 +754,17 @@ class DownloadManager {
         // 递增世代号使对应的 p-queue 回调失效
         this.taskGeneration.set(taskId, (this.taskGeneration.get(taskId) ?? 0) + 1);
 
+        // 先删任务记录并通知，再清理临时文件：清理期间重试、继续读不到任务，
+        // 同一首歌新建的下载也不会被迟到的删除通知清掉状态
+        this.queries.deleteTask.run(taskId);
+        this.progressCache.delete(taskId);
+        if (row) {
+            this.windowManager.broadcast(IPC.TASK_EVENT, {
+                task: rowToTask(row),
+                type: 'removed',
+            });
+        }
+
         // 清理临时文件
         if (row?.temp_path) {
             try {
@@ -688,21 +773,11 @@ class DownloadManager {
                 // 文件不存在等情况忽略
             }
         }
-
-        // 从 DB 删除任务记录
-        this.queries.deleteTask.run(taskId);
-
-        if (row) {
-            this.windowManager.broadcast(IPC.TASK_EVENT, {
-                task: rowToTask(row),
-                type: 'removed',
-            });
-        }
     }
 
     /**
      * 删除已完成的下载（歌单 + mediaMeta，可选删除本地文件）。
-     * C1: 完成后 download_tasks 中已无记录，操作对象是 mediaMeta + musicSheet。
+     * C1: 完成后 download_tasks 中已无记录，操作对象是 mediaMeta + playlist。
      * @param deleteFile 是否同时删除本地文件，默认 true
      */
     private async removeDownload(
@@ -726,7 +801,7 @@ class DownloadManager {
         // 从 __downloaded__ 歌单移除 + 清除 mediaMeta（原子事务）
         const db = this.db.getDatabase();
         db.transaction(() => {
-            this.downloadedSheet.removeFromDownloaded(platform, musicId);
+            this.downloadedPlaylist.removeFromDownloaded(platform, musicId);
             this.mediaMeta.setMeta(platform, musicId, {
                 downloadData: null,
             });
@@ -840,11 +915,35 @@ class DownloadManager {
         });
     }
 
+    /** 把歌曲信息和封面写入下载的文件；失败只记录日志，不影响下载结果 */
+    private async writeTags(filePath: string, musicItem: IMusic.IMusicItem): Promise<void> {
+        if (!this.audioTag.canWrite(filePath)) return;
+        const cover = await fetchCover(musicItem.artwork, this.coverAbort.signal).catch(
+            (): undefined => undefined,
+        );
+        try {
+            await this.audioTag.write(filePath, {
+                title: musicItem.title,
+                artist: musicItem.artist,
+                album: musicItem.album,
+                cover,
+            });
+        } catch (err) {
+            console.warn('[DownloadManager] Failed to write tags:', filePath, err);
+        }
+    }
+
     /** 构建文件名（不含扩展名，由 downloadTask 下载完成后根据 Content-Type 推断） */
     private buildFileName(musicItem: IMusic.IMusicItem): string {
-        const artist = musicItem.artist || 'Unknown';
-        const title = musicItem.title || 'Unknown';
-        return sanitizeFileName(`${artist} - ${title}`, 170);
+        const template =
+            this.appConfig.getConfigByKey('download.fileNameTemplate') || FILE_NAME_TEMPLATES[0];
+        const fields: Record<string, string> = {
+            title: musicItem.title || 'Unknown',
+            artist: musicItem.artist || 'Unknown',
+            album: musicItem.album || 'Unknown',
+        };
+        const name = template.replace(/\{(title|artist|album)\}/g, (_, key) => fields[key]);
+        return sanitizeFileName(name, 170);
     }
 
     /** 应用启动时，将所有 downloading/pending 状态恢复为 paused */

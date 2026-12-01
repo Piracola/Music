@@ -13,7 +13,9 @@ import type {
     ICallPluginMethodParams,
     IGetMediaSourceParams,
     IGetMediaSourceResult,
+    IInstallPluginResult,
     IPluginMetaAll,
+    IPluginUpdateResult,
     IWebLoginResult,
 } from '@appTypes/infra/pluginManager';
 import { CONTEXT_BRIDGE_KEY } from '../common/constant';
@@ -24,10 +26,11 @@ import { store, pluginsAtom, pluginMetaAtom } from './store';
 
 interface IMod {
     callPluginMethod(params: ICallPluginMethodParams): Promise<any>;
-    installPlugin(urlOrPath: string): Promise<{ success: boolean; message?: string }>;
+    installPlugin(urlOrPath: string): Promise<IInstallPluginResult>;
     uninstallPlugin(hash: string): Promise<{ success: boolean; message?: string }>;
-    updatePlugin(hash: string): Promise<{ success: boolean; message?: string }>;
+    updatePlugin(hash: string): Promise<IPluginUpdateResult>;
     updateAllPlugins(): Promise<{ updated: number; failed: number }>;
+    uninstallAllPlugins(): Promise<number>;
     getAllPlugins(): Promise<IPlugin.IPluginDelegate[]>;
     setPluginMeta(hash: string, meta: Partial<IPlugin.IPluginMeta>): Promise<void>;
     batchSetPluginMeta(
@@ -108,7 +111,7 @@ async function callPluginMethod<
 }
 
 /** 安装插件 */
-async function installPlugin(urlOrPath: string): Promise<{ success: boolean; message?: string }> {
+async function installPlugin(urlOrPath: string): Promise<IInstallPluginResult> {
     return mod.installPlugin(urlOrPath);
 }
 
@@ -118,13 +121,18 @@ async function uninstallPlugin(hash: string): Promise<{ success: boolean; messag
 }
 
 /** 更新插件 */
-async function updatePlugin(hash: string): Promise<{ success: boolean; message?: string }> {
+async function updatePlugin(hash: string): Promise<IPluginUpdateResult> {
     return mod.updatePlugin(hash);
 }
 
 /** 批量更新全部插件 */
 async function updateAllPlugins(): Promise<{ updated: number; failed: number }> {
     return mod.updateAllPlugins();
+}
+
+/** 卸载全部非内建插件，返回卸载数量 */
+async function uninstallAllPlugins(): Promise<number> {
+    return mod.uninstallAllPlugins();
 }
 
 /** 设置插件 meta（排序、用户变量等） */
@@ -332,6 +340,7 @@ const pluginManager = {
     uninstallPlugin,
     updatePlugin,
     updateAllPlugins,
+    uninstallAllPlugins,
     setPluginMeta,
     batchSetPluginMeta,
     getPlugins,

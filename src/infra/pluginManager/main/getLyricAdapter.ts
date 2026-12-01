@@ -16,7 +16,7 @@ import path from 'path';
 import axios from 'axios';
 import { isSameMedia } from '@common/mediaKey';
 import type { IMediaMetaProvider } from '@appTypes/infra/mediaMeta';
-import type { IMusicItemProvider } from '@appTypes/infra/musicSheet';
+import type { IMusicItemProvider } from '@appTypes/infra/playlist';
 
 /** getLyric 适配器所需的参数 */
 export interface IGetLyricParams {
@@ -47,26 +47,12 @@ function isFile(filePath: string): boolean {
  *
  * 依次尝试：
  * 1. mediaMeta 中的 downloadData.path（已下载歌曲）
- * 2. musicItem.localPath（本地扫描歌曲，完整对象时可用）
- * 3. 从 musicSheet DB 查 raw JSON 取 localPath（slim fallback）
+ * 2. musicItem.localPath（本地扫描歌曲）
  */
-function getLocalPath(
-    musicItem: IMusic.IMusicItem,
-    mediaMeta: IMediaMetaProvider,
-    musicItemProvider: IMusicItemProvider,
-): string | null {
-    // 1. 已下载歌曲：从 mediaMeta 查
+function getLocalPath(musicItem: IMusic.IMusicItem, mediaMeta: IMediaMetaProvider): string | null {
     const downloadData = mediaMeta.getDownloadData(musicItem.platform, String(musicItem.id));
     if (downloadData?.path) return downloadData.path;
-
-    // 2. 本地音乐：直接读 localPath（完整对象时存在）
-    if (musicItem.localPath) return musicItem.localPath;
-
-    // 3. slim fallback：从 musicSheet DB 查 raw JSON
-    const rawItem = musicItemProvider.getRawMusicItem(musicItem.platform, String(musicItem.id));
-    if (rawItem?.localPath) return rawItem.localPath;
-
-    return null;
+    return musicItem.localPath ?? null;
 }
 
 /**
@@ -76,7 +62,7 @@ function getLocalPath(
  * @param params 请求参数
  * @param callPluginMethod 调用插件方法的函数
  * @param mediaMeta mediaMeta DI 接口
- * @param musicItemProvider musicSheet DI 接口
+ * @param musicItemProvider playlist DI 接口
  * @returns 歌词源结果，或 null
  */
 export async function getLyricAdapter(
@@ -85,8 +71,7 @@ export async function getLyricAdapter(
     mediaMeta: IMediaMetaProvider,
     musicItemProvider: IMusicItemProvider,
 ): Promise<ILyric.ILyricSource | null> {
-    const { musicItem } = params;
-
+    let musicItem = params.musicItem;
     let rawLrc = musicItem.rawLrc;
     let lrcUrl = musicItem.lrc;
     let translation: string | undefined;
@@ -146,8 +131,13 @@ export async function getLyricAdapter(
         };
     }
 
+    // 播放队列等处传入的多是只含展示字段的精简条目，同名歌词文件和插件 getLyric 可能依赖其余字段
+    // （如 localPath），用 DB 中的完整数据补全，调用方传入的字段优先
+    const raw = musicItemProvider.getRawMusicItem(musicItem.platform, String(musicItem.id));
+    if (raw) musicItem = { ...raw, ...musicItem };
+
     // ─── Step 2: 读取本地同名 .lrc 文件 ───
-    const localPath = getLocalPath(musicItem, mediaMeta, musicItemProvider);
+    const localPath = getLocalPath(musicItem, mediaMeta);
     if (localPath) {
         const fileName = path.parse(localPath).name;
         const lrcPathWithoutExt = path.resolve(localPath, `../${fileName}`);
