@@ -87,6 +87,17 @@ jobs:
                     -f ref="refs/tags/${TAG}" \
                     -f sha="${COMMIT}"
 
+            - name: Create GitHub Draft Release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  gh release create "${{ steps.meta.outputs.tag }}" \
+                    --title "MusicFree ${{ steps.meta.outputs.version }}" \
+                    --notes-file release-notes.md \
+                    --draft \
+                    ${{ steps.meta.outputs.prerelease == 'true' && '--prerelease' || '' }} \
+                    release-assets/*
+
             - name: Sync release/version.json to master
               continue-on-error: true
               env:
@@ -105,13 +116,14 @@ jobs:
                     -f sha="$SHA" \
                     -f branch=master
 
-            - name: Create GitHub Draft Release
+            # 同步失败就不该让发版看起来成功：master 上那份没更新，应用内就一直不提示新版本
+            - name: Verify version.json on master
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
-                  gh release create "${{ steps.meta.outputs.tag }}" \
-                    --title "MusicFree ${{ steps.meta.outputs.version }}" \
-                    --notes-file release-notes.md \
-                    --draft \
-                    ${{ steps.meta.outputs.prerelease == 'true' && '--prerelease' || '' }} \
-                    release-assets/*
+                  LATEST=$(gh api "repos/${{ github.repository }}/contents/release/version.json?ref=master" --jq .content | base64 -d | jq -r .version)
+                  echo "master 上的版本号：$LATEST"
+                  if [ "$LATEST" != "${{ steps.meta.outputs.version }}" ]; then
+                    echo "::error::master 上的 release/version.json 不是 ${{ steps.meta.outputs.version }}，更新检查会一直提示旧版本"
+                    exit 1
+                  fi

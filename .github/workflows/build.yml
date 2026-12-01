@@ -37,6 +37,12 @@ jobs:
               run: |
                   $version = node -p "require('./package.json').version"
                   echo "VERSION=$version" >> $env:GITHUB_ENV
+                  # Inno 的文件版本只认四段纯数字：1.0.0-beta.5 → 1.0.0.5
+                  $baseParts = @(($version -split '-')[0] -split '\.')
+                  while ($baseParts.Count -lt 3) { $baseParts += '0' }
+                  $base = $baseParts[0..2] -join '.'
+                  $pre = if ($version -match '-.*?(\d+)$') { $Matches[1] } else { '0' }
+                  echo "VERSION_INFO=$base.$pre" >> $env:GITHUB_ENV
             - run: pnpm run package
             - name: Install Inno Setup
               shell: pwsh
@@ -49,7 +55,7 @@ jobs:
               shell: pwsh
               run: |
                   $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-                  & $iscc "/DMyAppVersion=$env:VERSION" "./release/build-windows.iss"
+                  & $iscc "/DMyAppVersion=$env:VERSION" "/DMyVersionInfo=$env:VERSION_INFO" "./release/build-windows.iss"
                   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             - name: Rename setup file
               run: |
@@ -93,6 +99,12 @@ jobs:
               run: |
                   $version = node -p "require('./package.json').version"
                   echo "VERSION=$version" >> $env:GITHUB_ENV
+                  # Inno 的文件版本只认四段纯数字：1.0.0-beta.5 → 1.0.0.5
+                  $baseParts = @(($version -split '-')[0] -split '\.')
+                  while ($baseParts.Count -lt 3) { $baseParts += '0' }
+                  $base = $baseParts[0..2] -join '.'
+                  $pre = if ($version -match '-.*?(\d+)$') { $Matches[1] } else { '0' }
+                  echo "VERSION_INFO=$base.$pre" >> $env:GITHUB_ENV
             - name: Override Win7 compatibility files
               run: |
                   Get-ChildItem -Recurse -Filter "*.win7.ts" | ForEach-Object {
@@ -112,7 +124,7 @@ jobs:
               shell: pwsh
               run: |
                   $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-                  & $iscc "/DMyAppVersion=$env:VERSION" "./release/build-windows.iss"
+                  & $iscc "/DMyAppVersion=$env:VERSION" "/DMyVersionInfo=$env:VERSION_INFO" "./release/build-windows.iss"
                   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             - name: Rename setup file
               run: |

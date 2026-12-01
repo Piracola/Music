@@ -179,6 +179,19 @@ function readAppVersion() {
     }
 }
 
+/** 1.0.0-beta.5 → 1.0.0.5：Inno 的文件版本只认四段纯数字，缺的段补 0 */
+function toFileVersion(version) {
+    const [nums, pre] = version.split('+')[0].split('-');
+    const parts = nums
+        .split('.')
+        .slice(0, 3)
+        .map((part) => part.replace(/\D/g, '') || '0');
+    while (parts.length < 3) parts.push('0');
+    const preNum = pre ? pre.match(/\d+/) : null;
+    parts.push(preNum ? preNum[0] : '0');
+    return parts.join('.');
+}
+
 /**
  * 便携版靠「exe 同级有个 portable/ 目录」来切换数据目录（见 src/main/index.ts）。
  * 这个标记要是留在 out/ 里，随后打出来的安装包也会装成便携版，所以打完/打前都要清掉。
@@ -203,14 +216,12 @@ async function buildPortable(version) {
 
     const zipPath = path.join(ROOT, 'out', `MusicFree-${version}-win32-x64-portable.zip`);
     rmSync(zipPath, { force: true });
-    const ok = await step('打包便携版（zip）', 'tar', [
-        '-a',
-        '-c',
-        '-f',
-        zipPath,
-        '-C',
-        path.join(ROOT, 'out'),
-        'MusicFree-win32-x64',
+    const ok = await step('打包便携版（zip）', 'powershell', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        // 和 CI 一样压目录内容：解压出来就是应用文件，不再多一层文件夹
+        `Compress-Archive -Path '${path.join(appDir, '*')}' -DestinationPath '${zipPath}' -Force`,
     ]);
     // 标记只用这一次，留着会污染后面的安装包
     clearPortableMarker();
@@ -247,6 +258,7 @@ async function packageInstaller() {
     clearPortableMarker();
     const ok = await step(`生成安装包（Inno Setup · 压缩 ${COMPRESSION}）`, iscc, [
         `/DMyAppVersion=${version}`,
+        `/DMyVersionInfo=${toFileVersion(version)}`,
         `/DMyAppId=${process.env.MYAPPID ?? '68AF1690-EE37-4C97-AF52-0F178C335BF3'}`,
         `/DMyCompression=${COMPRESSION}`,
         path.join('release', 'build-windows.iss'),

@@ -36,6 +36,7 @@
         "select_hint": "請選擇",
         "copied": "已複製",
         "saved": "已儲存",
+        "save_failed": "儲存失敗",
         "expand": "展開",
         "collapse": "收起",
         "required": "必填"

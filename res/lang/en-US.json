@@ -36,6 +36,7 @@
         "select_hint": "Select",
         "copied": "Copied",
         "saved": "Saved",
+        "save_failed": "Save failed",
         "expand": "Expand",
         "collapse": "Collapse",
         "required": "Required"

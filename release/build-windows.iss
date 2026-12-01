@@ -26,6 +26,11 @@
 AppId={{{#MyAppId}}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+; Inno 只认最多四段纯数字，1.0.0-beta.5 这种带 beta 的推不出来，exe 属性里版本栏会是空的。
+; 打包脚本会把版本号转成 1.0.0.5 这类形式用 /DMyVersionInfo 传进来。
+#ifdef MyVersionInfo
+VersionInfoVersion={#MyVersionInfo}
+#endif
 ;AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}

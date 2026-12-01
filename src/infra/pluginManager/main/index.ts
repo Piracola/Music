@@ -641,12 +641,7 @@ class PluginManager {
             return { success: false, message: 'Plugin not found' };
         }
 
-        // 记录登录 Cookie 等用户变量：马上要删 meta 了，留一份给「换个包重新导入」用
-        const platform = loaded.instance.platform;
-        const vars = this.pluginMeta[hash]?.userVariables;
-        if (platform && vars && Object.keys(vars).length) {
-            this.removedVariables.set(platform, vars);
-        }
+        this.rememberUserVariables(loaded);
 
         this.removePlugin(loaded);
         this.saveMeta();
@@ -660,6 +655,7 @@ class PluginManager {
             (loaded) => !this.builtinPlugins.has(loaded.instance.platform),
         );
         for (const loaded of targets) {
+            this.rememberUserVariables(loaded);
             this.removePlugin(loaded);
         }
         if (targets.length > 0) {
@@ -667,6 +663,15 @@ class PluginManager {
             this.onPluginListChanged();
         }
         return targets.length;
+    }
+
+    /** 卸载前留档登录 Cookie 等用户变量，供「换个包重新导入」沿用 */
+    private rememberUserVariables(loaded: ILoadedPlugin): void {
+        const platform = loaded.instance.platform;
+        const vars = this.pluginMeta[loaded.hash]?.userVariables;
+        if (platform && vars && Object.keys(vars).length) {
+            this.removedVariables.set(platform, vars);
+        }
     }
 
     /** 删除插件文件、存储、meta 和内存记录（不保存 meta、不广播） */
