@@ -147,17 +147,11 @@ const config: ForgeConfig = {
                 schemes: ['musicfree'],
             },
         ],
-        // 必须在 afterCopy 阶段（此时资源还是散文件），asar 打包在它之后
+        // 必须在 afterCopy 阶段（此时资源还是散文件），asar 打包在它之后。
+        // @electron/packager 20 起 hook 只收一个参数对象（buildPath / electronVersion / platform / arch），不再有 callback
         afterCopy: [
-            (
-                buildPath: string,
-                _electronVersion: string,
-                _platform: string,
-                _arch: string,
-                callback: () => void,
-            ) => {
-                trimLocales(buildPath);
-                callback();
+            (options: { buildPath: string }) => {
+                trimLocales(options.buildPath);
             },
         ],
         // macOS：出现在音频文件的「打开方式」中，不成为默认打开程序
