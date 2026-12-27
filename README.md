@@ -29,6 +29,18 @@
 
 👉 [GitHub Releases](https://github.com/Piracola/Music/releases)：Windows（安装包 / 便携版）、macOS（DMG）、Linux（deb、rpm）
 
+| 系统                | 安装包                                                        |
+| ------------------- | ------------------------------------------------------------- |
+| Windows 10 / 11     | `win32-x64-setup.exe`、`win32-x64-portable.zip`               |
+| Windows 7 / 8 / 8.1 | `win32-x64-legacy-setup.exe`、`win32-x64-legacy-portable.zip` |
+| macOS 13 及以上     | `darwin-arm64.dmg`（Apple 芯片）、`darwin-x64.dmg`（Intel）   |
+| macOS 10.13～12     | `darwin-x64-legacy.dmg`                                       |
+| Linux               | `linux-amd64` / `linux-arm64` 的 `.deb`、`.rpm`               |
+
+`legacy` 是基于旧版 Electron 的兼容包，部分界面效果与正式包略有差异。
+
+与 Windows 7 版一样，macOS 旧版（适用于运行 macOS 10.13～12 的 Intel Mac）在下载或编辑歌曲时不会写入音频文件标签。如果在同一台 Mac 上从正式版（macOS 13 及以上）换装旧版，正式版保存的「最近播放」记录会被清空。
+
 ---
 
 ## 🚀 特性
@@ -186,7 +198,7 @@ node scripts/build.mjs repack     # 跳过构建，用现有 out/ 重打安装�
 node scripts/build.mjs portable   # 便携版 zip
 ```
 
-- Windows 安装包用 [Inno Setup](https://jrsoftware.org/isinfo.php) 生成（脚本 `release/build-windows.iss`），需要本机装 Inno Setup 6，或用 `ISCC_PATH` 指定 `ISCC.exe`
+- Windows 安装包用 [Inno Setup](https://jrsoftware.org/isinfo.php) 生成（脚本 `release/build-windows.iss`），需要本机装 Inno Setup 7，或用 `ISCC_PATH` 指定 `ISCC.exe`
 - 便携版靠 `out/MusicFree-win32-x64/portable/.portable` 标记把数据目录放到程序边上
 - 收进安装包的语言只有中 / 繁 / 英三种 Chromium 语言包，并剔除 sqlite 与 sharp 的编译期文件
 
@@ -194,7 +206,7 @@ node scripts/build.mjs portable   # 便携版 zip
 
 ## 🤝 参与贡献
 
-本项目目前不接受 Pull Request，欢迎通过 Issue 反馈问题和建议。参与方式请阅读 [贡献指南](./CONTRIBUTING.md)。
+只有仓库协作者可以创建 Pull Request。欢迎通过 Issue 反馈问题和建议。参与方式请阅读 [贡献指南](./CONTRIBUTING.md)。
 
 ---
 

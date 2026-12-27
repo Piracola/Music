@@ -7,6 +7,11 @@ import { Chip } from '../../components/ui/Chip';
 /** 默认标签（所有插件通用） */
 const DEFAULT_TAG: IMedia.IUnique = { id: '', title: '' };
 
+/** 空 id 就是固定在最前的默认标签，插件自己给了也不重复列 */
+function withoutDefault(tags: IMedia.IUnique[] | undefined) {
+    return (tags ?? []).filter((tag) => tag.id !== DEFAULT_TAG.id);
+}
+
 export interface TagFilterProps {
     /** 标签数据 */
     tags: IPlugin.IGetRecommendPlaylistTagsResult | null;
@@ -21,7 +26,7 @@ export interface TagFilterProps {
 /**
  * TagFilter — 标签筛选栏
  *
- * 顶行：默认标签（带下拉箭头） + pinned 标签
+ * 顶行：默认标签 + pinned 标签 + 「全部」（带下拉箭头，选中的标签不在前面时显示它的名字）
  * 下拉面板：按分组展示全部标签
  * moreOnly：顶行只留一个「更多标签」，其余标签全在面板里
  */
@@ -47,18 +52,6 @@ export function TagFilter({ tags, selectedTag, onTagChange, moreOnly = false }: 
         setPanelOpen((prev) => !prev);
     }, []);
 
-    const backToDefault = useCallback(() => {
-        onTagChange(DEFAULT_TAG);
-        setPanelOpen(false);
-    }, [onTagChange]);
-
-    const handlePinnedClick = useCallback(
-        (tag: IMedia.IUnique) => {
-            onTagChange(tag);
-        },
-        [onTagChange],
-    );
-
     const handlePanelTagClick = useCallback(
         (tag: IMedia.IUnique) => {
             onTagChange(tag);
@@ -67,11 +60,12 @@ export function TagFilter({ tags, selectedTag, onTagChange, moreOnly = false }: 
         [onTagChange],
     );
 
-    const pinnedTags = tags?.pinned ?? [];
+    const pinnedTags = withoutDefault(tags?.pinned);
     const groupedTags = tags?.data ?? [];
     const hasDropdown = groupedTags.length > 0;
-    const defaultLabel = t('playlist.default_tag');
-
+    // 选中的标签只在下拉面板里：由「全部」那个标签代为显示
+    const isPickedFromPanel =
+        selectedTag.id !== DEFAULT_TAG.id && !pinnedTags.some((tag) => tag.id === selectedTag.id);
     const chevron = hasDropdown ? (
         <ChevronDown
             size={14}
@@ -79,55 +73,41 @@ export function TagFilter({ tags, selectedTag, onTagChange, moreOnly = false }: 
         />
     ) : undefined;
 
-    const renderFirstChip = () => {
-        // 概览模式：一个「更多标签」入口，够用又不占地方
-        if (moreOnly && hasDropdown) {
-            return (
-                <Chip
-                    label={t('playlist.more_tags')}
-                    active={panelOpen}
-                    onClick={togglePanel}
-                    suffix={chevron}
-                />
-            );
-        }
-        // 筛选模式：当前选中的标签不可再选，所以给一个明确的「默认」回入口
-        if (!moreOnly && selectedTag.id !== DEFAULT_TAG.id) {
-            return (
-                <>
-                    <Chip label={defaultLabel} onClick={backToDefault} />
-                    <Chip
-                        label={selectedTag.title ?? defaultLabel}
-                        active
-                        onClick={hasDropdown ? togglePanel : undefined}
-                        suffix={chevron}
-                    />
-                </>
-            );
-        }
-        return (
-            <Chip
-                label={defaultLabel}
-                active={panelOpen}
-                onClick={hasDropdown ? togglePanel : undefined}
-                suffix={chevron}
-            />
-        );
-    };
-
     return (
         <div className="p-recommend-sheets__tag-filter" ref={panelRef}>
             {/* 标签行 */}
             <div className="p-recommend-sheets__tag-filter-row">
-                {renderFirstChip()}
+                {moreOnly && hasDropdown ? (
+                    <Chip
+                        label={t('playlist.more_tags')}
+                        active={panelOpen}
+                        onClick={togglePanel}
+                        suffix={chevron}
+                    />
+                ) : (
+                    <Chip
+                        label={t('playlist.default_tag')}
+                        active={selectedTag.id === DEFAULT_TAG.id}
+                        onClick={() => onTagChange(DEFAULT_TAG)}
+                    />
+                )}
                 {pinnedTags.map((tag) => (
                     <Chip
                         key={tag.id}
                         label={tag.title}
                         active={selectedTag.id === tag.id}
-                        onClick={() => handlePinnedClick(tag)}
+                        onClick={() => onTagChange(tag)}
                     />
                 ))}
+                {!moreOnly && hasDropdown && (
+                    <Chip
+                        label={(isPickedFromPanel && selectedTag.title) || t('playlist.all_tags')}
+                        active={isPickedFromPanel || panelOpen}
+                        onClick={togglePanel}
+                        aria-expanded={panelOpen}
+                        suffix={chevron}
+                    />
+                )}
             </div>
 
             {/* 下拉面板 */}
@@ -141,7 +121,7 @@ export function TagFilter({ tags, selectedTag, onTagChange, moreOnly = false }: 
                                 </div>
                             )}
                             <div className="p-recommend-sheets__tag-filter-group-tags">
-                                {(group.data ?? []).map((tag) => (
+                                {withoutDefault(group.data).map((tag) => (
                                     <Chip
                                         key={tag.id}
                                         label={tag.title}

@@ -22,9 +22,10 @@ import { DEFAULT_FAVORITE_PLAYLIST_ID } from '@infra/playlist/common/constant';
 import { localPlaylistRoute } from '../../routes';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { PlaylistHeader } from '../../components/ui/PlaylistHeader';
-import { SongTable, type RowInteractionDetail } from '../../components/business/SongTable';
+import { SongTable, rowKey, type RowInteractionDetail } from '../../components/business/SongTable';
 import { FavoriteButton } from '../../components/business/FavoriteButton';
 import { DownloadButton } from '../../components/business/DownloadButton';
+import { AddToQueueButton } from '../../components/business/AddToQueueButton';
 import { SongToolbar } from '../../components/ui/SongToolbar';
 import { ListFooter } from '../../components/ui/ListFooter';
 import { StatusPlaceholder } from '../../components/ui/StatusPlaceholder';
@@ -138,7 +139,7 @@ export default function LocalPlaylistPage() {
 
     // ── 批量删除选中 ──
     const selectedItems = useMemo(
-        () => filteredList.filter((item) => selectedIds.has(item.id)),
+        () => filteredList.filter((item) => selectedIds.has(rowKey(item))),
         [filteredList, selectedIds],
     );
 
@@ -272,6 +273,7 @@ export default function LocalPlaylistPage() {
                     onPlayAll={handlePlayAll}
                     disabled={isEmpty}
                 >
+                    <AddToQueueButton musicItems={filteredList} />
                     <Button
                         variant="secondary"
                         size="md"
@@ -321,6 +323,7 @@ export default function LocalPlaylistPage() {
                         enableDragSort={!isSearching}
                         onDragSortEnd={handleDragSortEnd}
                         enableSort
+                        sortStorageKey={id ? `playlist.sort.${id}` : undefined}
                         statusColumn={(item) => (
                             <>
                                 <FavoriteButton musicItem={item} size="sm" />

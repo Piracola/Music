@@ -40,6 +40,11 @@ jobs:
                   VERSION=$(jq -r '.version' "$META_FILE")
                   BRANCH=$(jq -r '.branch' "$META_FILE")
                   COMMIT=$(jq -r '.commit' "$META_FILE")
+                  PLATFORM=$(jq -r '.platform // "all"' "$META_FILE")
+                  if [ "$PLATFORM" != "all" ]; then
+                    echo "::error::单平台测试构建（${PLATFORM}）不能发布，请重新构建全部平台"
+                    exit 1
+                  fi
                   echo "version=$VERSION" >> $GITHUB_OUTPUT
                   echo "branch=$BRANCH" >> $GITHUB_OUTPUT
                   echo "commit=$COMMIT" >> $GITHUB_OUTPUT

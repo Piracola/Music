@@ -31,12 +31,25 @@ import appConfig from '@infra/appConfig/main';
 import appSync from '@infra/appSync/main';
 import i18n from '@infra/i18n/main';
 import { PlayerState, RepeatMode } from '@common/constant';
+import { sourceLabel } from '@common/sourceLabel';
 import NativeTrayMenu from './nativeTrayMenu';
 
 // ─── 图标路径 ───
 
 function getLogoPath(): string {
     return path.resolve(globalContext.appPath.res, 'logo.png');
+}
+
+/** 托盘图标：macOS 菜单栏用单色模板图（系统按浅色 / 深色菜单栏着色，自动取 @2x），其他平台用彩色 logo */
+function createTrayIcon(): Electron.NativeImage {
+    if (process.platform === 'darwin') {
+        const icon = nativeImage.createFromPath(
+            path.resolve(globalContext.appPath.res, 'trayTemplate.png'),
+        );
+        icon.setTemplateImage(true);
+        return icon;
+    }
+    return nativeImage.createFromPath(getLogoPath()).resize({ width: 32, height: 32 });
 }
 
 // ─── 需要监听的配置 key ───
@@ -70,12 +83,7 @@ class AppTray {
         this.setupApplicationMenu();
 
         // 创建托盘图标
-        const tray = new Tray(
-            nativeImage.createFromPath(getLogoPath()).resize({
-                width: 32,
-                height: 32,
-            }),
-        );
+        const tray = new Tray(createTrayIcon());
 
         // 点击行为: 单击/双击展示主窗口，其他平台双击
         tray.on('click', () => {
@@ -236,7 +244,7 @@ class AppTray {
                     click: () => this.openMusicDetail(),
                 },
                 {
-                    label: `${i18n.t('media.platform')}: ${musicItem.platform}`,
+                    label: `${i18n.t('media.platform')}: ${sourceLabel(musicItem.platform, i18n.t)}`,
                     click: () => this.openMusicDetail(),
                 },
             );
@@ -390,11 +398,8 @@ class AppTray {
         const focused = BrowserWindow.getFocusedWindow();
         if (!focused) return;
         if (focused === this.windowManager.__getWindowUnsafe('main')) {
-            if (appConfig.getConfigByKey('normal.closeBehavior') === 'exit_app') {
-                app.quit();
-            } else {
-                this.windowManager.hideWindow('main');
-            }
+            // 与点红灯同一条路径：close 事件里只隐藏（原生全屏下先退出全屏）
+            focused.close();
         } else if (focused === this.windowManager.__getWindowUnsafe('minimode')) {
             this.windowManager.exitMinimode();
         } else if (focused === this.windowManager.__getWindowUnsafe('lyric')) {

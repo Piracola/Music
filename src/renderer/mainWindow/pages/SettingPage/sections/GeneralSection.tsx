@@ -16,7 +16,7 @@ import { clearSearchHistory, truncateSearchHistory } from '../../../common/searc
  * 常规设置
  *
  * 配置项：checkUpdate、closeBehavior、launchAtLogin、language、maxHistoryLength、
- *         taskbarThumb、musicListHideColumns、缓存
+ *         taskbarThumb、musicListHideColumns、reduceEffects、缓存
  */
 export function GeneralSection() {
     const { t } = useTranslation();
@@ -28,6 +28,7 @@ export function GeneralSection() {
     const [columnsHidden, setColumnsHidden] = useConfigValue('normal.musicListHideColumns');
     const [useCustomTrayMenu, setUseCustomTrayMenu] = useConfigValue('normal.useCustomTrayMenu');
     const [launchAtLogin, setLaunchAtLogin] = useConfigValue('normal.launchAtLogin');
+    const [reduceEffects, setReduceEffects] = useConfigValue('normal.reduceEffects');
     const supportsLaunchAtLogin =
         window.globalContext.platform === 'win32' || window.globalContext.platform === 'darwin';
 
@@ -72,20 +73,26 @@ export function GeneralSection() {
                 description={t('settings.general.check_update_desc')}
                 control={<Toggle checked={checkUpdate ?? true} onChange={setCheckUpdate} />}
             />
-            <SettingRow
-                label={t('settings.general.close_behavior_label')}
-                description={t('settings.general.close_behavior_desc')}
-                control={
-                    <Select
-                        value={closeBehavior ?? 'minimize'}
-                        onChange={setCloseBehavior}
-                        options={[
-                            { value: 'exit_app', label: t('settings.general.exit_app') },
-                            { value: 'minimize', label: t('settings.general.minimize_to_tray') },
-                        ]}
-                    />
-                }
-            />
+            {/* macOS 关窗按系统习惯只隐藏，不提供此项（见 main/core/windowChrome.ts） */}
+            {window.globalContext.platform !== 'darwin' && (
+                <SettingRow
+                    label={t('settings.general.close_behavior_label')}
+                    description={t('settings.general.close_behavior_desc')}
+                    control={
+                        <Select
+                            value={closeBehavior ?? 'minimize'}
+                            onChange={setCloseBehavior}
+                            options={[
+                                { value: 'exit_app', label: t('settings.general.exit_app') },
+                                {
+                                    value: 'minimize',
+                                    label: t('settings.general.minimize_to_tray'),
+                                },
+                            ]}
+                        />
+                    }
+                />
+            )}
             {supportsLaunchAtLogin && (
                 <SettingRow
                     label={t('settings.general.launch_at_login_label')}
@@ -105,6 +112,11 @@ export function GeneralSection() {
                         options={languageOptions}
                     />
                 }
+            />
+            <SettingRow
+                label={t('settings.general.reduce_effects_label')}
+                description={t('settings.general.reduce_effects_desc')}
+                control={<Toggle checked={reduceEffects ?? false} onChange={setReduceEffects} />}
             />
             <SettingRow
                 label={t('settings.general.max_history_label')}

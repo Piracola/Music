@@ -163,9 +163,9 @@ async function buildApp() {
 function findIscc() {
     const candidates = [
         process.env.ISCC_PATH,
-        path.join(process.env.ProgramFiles ?? '', 'Inno Setup 6', 'ISCC.exe'),
-        path.join(process.env['ProgramFiles(x86)'] ?? '', 'Inno Setup 6', 'ISCC.exe'),
-        path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Inno Setup 6', 'ISCC.exe'),
+        path.join(process.env.ProgramFiles ?? '', 'Inno Setup 7', 'ISCC.exe'),
+        path.join(process.env['ProgramFiles(x86)'] ?? '', 'Inno Setup 7', 'ISCC.exe'),
+        path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Inno Setup 7', 'ISCC.exe'),
     ].filter(Boolean);
     return candidates.find((candidate) => existsSync(candidate)) ?? null;
 }
@@ -251,7 +251,7 @@ async function packageInstaller() {
     if (!iscc) {
         console.log('');
         console.log(yellow('  没找到 Inno Setup（ISCC.exe），没法打安装包'));
-        console.log(dim('  想要 .exe 安装包：装一个 Inno Setup 6，或用 ISCC_PATH 指定路径'));
+        console.log(dim('  想要 .exe 安装包：装一个 Inno Setup 7，或用 ISCC_PATH 指定路径'));
         return false;
     }
     // 之前打过便携版的话，这里可能还留着 portable/ 标记，会让安装包装成便携版

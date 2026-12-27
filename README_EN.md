@@ -29,6 +29,18 @@ A plugin-based, customizable, ad-free music player for **Windows**, **macOS**, a
 
 👉 [GitHub Releases](https://github.com/Piracola/Music/releases): installer and portable zip for Windows, DMG for macOS, deb/rpm for Linux
 
+| System              | Package                                                       |
+| ------------------- | ------------------------------------------------------------- |
+| Windows 10 / 11     | `win32-x64-setup.exe`, `win32-x64-portable.zip`               |
+| Windows 7 / 8 / 8.1 | `win32-x64-legacy-setup.exe`, `win32-x64-legacy-portable.zip` |
+| macOS 13 or later   | `darwin-arm64.dmg` (Apple silicon), `darwin-x64.dmg` (Intel)  |
+| macOS 10.13 – 12    | `darwin-x64-legacy.dmg`                                       |
+| Linux               | `.deb` / `.rpm` for `linux-amd64` or `linux-arm64`            |
+
+The `legacy` packages are built on an older Electron for compatibility; some visual effects differ slightly from the regular packages.
+
+Like the Windows 7 version, the legacy macOS version (for Intel Macs running macOS 10.13 through 12) does not write audio file tags when you download or edit songs. If you switch from the regular version (for macOS 13 or later) to the legacy version on the same Mac, your recently played history from the regular version will be cleared.
+
 ---
 
 ## 🚀 Features
@@ -186,7 +198,7 @@ node scripts/build.mjs repack     # Skip the build, repack the existing out/
 node scripts/build.mjs portable   # Portable zip
 ```
 
-- The Windows installer is generated with [Inno Setup](https://jrsoftware.org/isinfo.php) (`release/build-windows.iss`); install Inno Setup 6 locally or point `ISCC_PATH` at `ISCC.exe`
+- The Windows installer is generated with [Inno Setup](https://jrsoftware.org/isinfo.php) (`release/build-windows.iss`); install Inno Setup 7 locally or point `ISCC_PATH` at `ISCC.exe`
 - The portable build uses the `out/MusicFree-win32-x64/portable/.portable` marker to keep its data next to the executable
 - Only the Chinese / Traditional Chinese / English Chromium locale packs are packaged, and the sqlite and sharp build-time files are dropped
 
@@ -194,7 +206,7 @@ node scripts/build.mjs portable   # Portable zip
 
 ## 🤝 Contributing
 
-Pull requests are not accepted at the moment, but bug reports and suggestions via issues are very welcome. See the [Contributing Guide](./CONTRIBUTING.md) for how to take part.
+Only repository collaborators can open pull requests. Bug reports and suggestions are welcome via GitHub issues. See the [Contributing Guide](./CONTRIBUTING.md) for how to take part.
 
 ---
 

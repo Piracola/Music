@@ -46,6 +46,10 @@ export interface IGetMediaSourceParams {
 export interface IGetMediaSourceResult extends IPlugin.IMediaSourceResult {
     /** 实际获取到的音质 */
     quality: IMusic.IQualityKey;
+    /** 实际音质与请求的不同（音质回退）：与「歌曲 + 请求音质」不精确对应，不进 URL 缓存 */
+    approximate?: boolean;
+    /** 来源（内部标记，不属于插件协议）：插件 getMediaSource / 条目自带的内嵌音源或直链 */
+    origin?: 'plugin' | 'embedded';
 }
 
 /** 插件缓存数据（供首帧渲染使用） */
@@ -56,11 +60,13 @@ export interface IPluginCacheData {
 
 /**
  * 安装插件的结果。upToDate 表示没有安装是因为已装有内容完全相同的插件，或已装版本高于新版本
- * （版本相同但内容不同时照常安装）；failed 为插件列表（.json）中真正安装失败的数量（不含 upToDate）。
+ * （版本相同但内容不同时照常安装）；installed / failed 为插件列表（.json）中安装成功 / 真正安装失败的数量
+ * （failed 不含 upToDate）。
  */
 export interface IInstallPluginResult {
     success: boolean;
     upToDate?: boolean;
+    installed?: number;
     failed?: number;
     message?: string;
 }

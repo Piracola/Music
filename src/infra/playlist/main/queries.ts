@@ -206,3 +206,38 @@ export function createQueries(db: Database.Database) {
 }
 
 export type IPlaylistQueries = ReturnType<typeof createQueries>;
+
+/**
+ * 修正 1.0.0 迁移歌单顺序（一次性，见 legacyOrderFix）用到的读取查询，用到时再编译。
+ * 改写复用 updateRelationOrder。
+ */
+export function createLegacyOrderQueries(db: Database.Database) {
+    return {
+        getRelationOrders: db.prepare(`
+            SELECT platform, music_id AS musicId, sort_order AS sortOrder, added_at AS addedAt
+            FROM sheet_music_relation
+            WHERE sheet_id = ?
+            ORDER BY sort_order ASC
+        `),
+
+        getPlaylistCreatedAt: db.prepare(`
+            SELECT created_at AS createdAt FROM music_sheets WHERE id = ?
+        `),
+    };
+}
+
+/** 侧栏拖动排序（见 playlistOrder）用到的查询，用到时再编译。收藏歌单的排序复用 getAllStarredPlaylists / updateStarredOrder */
+export function createPlaylistOrderQueries(db: Database.Database) {
+    return {
+        /** 参与排序的本地歌单（不含系统歌单和固定在最前的「我喜欢」），按当前显示顺序 */
+        getSortablePlaylistIds: db.prepare(`
+            SELECT id FROM music_sheets
+            WHERE type != 'system' AND id != @favoriteId
+            ORDER BY sort_order ASC, created_at DESC
+        `),
+
+        updatePlaylistSortOrder: db.prepare(`
+            UPDATE music_sheets SET sort_order = @sortOrder WHERE id = @id
+        `),
+    };
+}

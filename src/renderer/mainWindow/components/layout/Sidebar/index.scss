@@ -14,10 +14,20 @@
     z-index: var(--z-sidebar);
     padding: var(--space-6) 0 var(--space-6) var(--space-4);
 
+    // 没了毛玻璃，侧栏下面直接是动态背景：底色不透明度至少 0.85，色相不变
+    @supports (color: rgb(from red r g b / max(alpha, 0.5))) {
+        :root.no-backdrop & {
+            background-color: rgb(from var(--color-bg-sidebar) r g b / max(alpha, 0.85));
+        }
+    }
+
     // ── 品牌名 ──
 
     &__brand {
-        padding: 0 var(--space-4) 0 var(--space-3);
+        // Linux 系统按钮（WCO）在左侧时让到按钮右边 20px（减去侧栏自身 16px 内边距）；
+        // Windows 没有 titlebar-area，取默认值
+        padding: 0 var(--space-4) 0
+            max(var(--space-3), calc(env(titlebar-area-x, 0px) + var(--space-1)));
         margin-bottom: var(--space-8);
         font-size: var(--text-title-size);
         font-weight: var(--font-weight-bold);
@@ -25,6 +35,12 @@
         color: var(--color-text-primary);
         user-select: none;
         -webkit-app-region: drag;
+
+        // macOS：红绿灯占 x=20～80，品牌名从 x=108 开始，与红绿灯隔 28px。
+        // 用 padding 而不是 margin，让出的空白仍可拖动窗口。
+        &--mac {
+            padding-left: max(var(--space-3), min(92px, calc(env(titlebar-area-x, 0px) * 10)));
+        }
     }
 
     // ── 导航 ──
@@ -115,6 +131,15 @@
         &.is-active {
             background-color: var(--color-fill-brand-muted);
             color: var(--color-text-brand);
+        }
+
+        // 拖动排序中：浮在同组其他项之上，用不透明底色盖住下面的项（选中项保留选中文字色）
+        &.is-dragging {
+            position: relative;
+            z-index: 1;
+            background-color: var(--color-bg-popover);
+            box-shadow: var(--shadow-md);
+            cursor: grabbing;
         }
     }
 

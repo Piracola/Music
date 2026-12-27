@@ -19,6 +19,8 @@ import mediaMeta from '@infra/mediaMeta/main';
 import downloadManager from '@infra/downloadManager/main';
 import localMusic from '@infra/localMusic/main';
 import backup from '@infra/backup/main';
+import pluginHost from '@infra/pluginHost/main';
+import effectPack from '@infra/effectPack/main';
 import appTray from '@main/core/appTray';
 import appThumbar from '@main/core/appThumbar';
 import proxyManager from '@main/core/proxyManager';
@@ -67,6 +69,9 @@ if (!isPortable) {
 // 禁用 GPU 沙箱，兼容无显卡/驱动异常的机器（不影响性能）
 app.commandLine.appendSwitch('disable-gpu-sandbox');
 
+// sandbox iframe（主题包等）放进独立进程，访问不到主窗口的 preload 接口（Electron 22 默认未开）
+app.commandLine.appendSwitch('enable-features', 'IsolateSandboxedIframes');
+
 // GPU 崩溃自动降级：上次运行若 GPU 崩溃，本次禁用硬件加速
 const gpuCrashFlagPath = path.join(app.getPath('userData'), '.gpu-crash-flag');
 try {
@@ -99,6 +104,7 @@ if (!gotTheLock) {
 
 setupGlobalContext();
 requestForwarder.setup(windowManager);
+pluginHost.prepare();
 
 // ─── Phase 2: app ready 后按依赖顺序初始化全部 infra ───
 
@@ -119,6 +125,7 @@ async function bootstrapInfra(windowManager: IWindowManager) {
         appSync,
     });
     themePack.setup(windowManager);
+    effectPack.setup(windowManager);
     systemUtil.setup(windowManager, appConfig);
     windowDrag.setup();
     await appTray.setup(windowManager);
@@ -135,10 +142,13 @@ async function bootstrapInfra(windowManager: IWindowManager) {
     const mediaMetaProvider = mediaMeta.getProvider();
     const musicItemProvider = playlistManager.getMusicItemProvider();
 
+    pluginHost.setup();
     pluginManager.setup({
         appConfigReader: appConfig,
         mediaMeta: mediaMetaProvider,
         musicItemProvider,
+        runtimeBridge: pluginHost,
+        getCurrentMusic: () => appSync.getAppState().musicItem,
         windowManager,
     });
 
@@ -183,8 +193,12 @@ function restoreWindowState() {
     }
 }
 
+/** 基础模块装配完成前，窗口所需的配置等都还没就绪 */
+let infraReady = false;
+
 app.on('ready', async () => {
     await bootstrapInfra(windowManager);
+    infraReady = true;
     if (systemUtil.wasLaunchedAtLogin()) {
         windowManager.createHiddenMainWindow();
     } else {
@@ -248,6 +262,7 @@ app.on('will-quit', async (event) => {
     requestForwarder.dispose();
     shortCut.dispose();
     pluginManager.dispose();
+    pluginHost.dispose();
     await downloadsSettled;
     await logger.dispose();
     database.dispose(); // 最后关闭 DB
@@ -257,6 +272,8 @@ app.on('will-quit', async (event) => {
 });
 
 app.on('activate', () => {
+    // 启动过程中 macOS 也会发 activate：装配完成前忽略，ready 里会自己显示主窗口（#499）
+    if (!infraReady) return;
     // 点击 Dock 图标：主窗口和迷你模式都不可见时（已关闭、收起或开机自启）显示主窗口
     if (!windowManager.isWindowVisible('main') && !windowManager.isMinimode()) {
         windowManager.showWindow('main');

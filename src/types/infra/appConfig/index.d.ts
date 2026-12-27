@@ -1,11 +1,30 @@
 import type { IShortCutMap } from '@appTypes/infra/shortCut';
 import type { ISize, IPoint } from '../windowDrag';
+import type { IInstalledEffectPack } from '../effectPack';
 
 /** 可序列化的音频输出设备信息（替代不可序列化的 MediaDeviceInfo） */
 export interface IAudioOutputDevice {
     deviceId: string;
     label: string;
     groupId: string;
+}
+
+/** 均衡器槽（键名与 Android 端一致；读回时按不可信数据校验） */
+export interface IAudioEffectEqConfig {
+    /** 10 段图形均衡增益（dB） */
+    gains: number[];
+    /** 选中的均衡预设；缺省 = 用图形曲线 */
+    presetId?: string;
+    /** 从自定义曲线切到预设时留的快照，切回自定义时恢复 */
+    customGains?: number[];
+}
+
+/** 音效槽 */
+export interface IAudioEffectEffectConfig {
+    /** 选中的音效；缺省 = 无 */
+    presetId?: string;
+    /** 各预设的旋钮值：presetId → knobId → 0..1 */
+    knobs?: Record<string, Record<string, number>>;
 }
 
 interface _IAppConfig {
@@ -20,6 +39,8 @@ interface _IAppConfig {
     'normal.language': string;
     /** [win32/darwin] 开机自启（启动后收起到托盘） */
     'normal.launchAtLogin': boolean;
+    /** 减少视觉特效（关闭背景模糊） */
+    'normal.reduceEffects': boolean;
 
     /** 歌单内搜索区分大小写 */
     'playMusic.caseSensitiveInSearch': boolean;
@@ -31,10 +52,21 @@ interface _IAppConfig {
     'playMusic.clickMusicList': 'normal' | 'replace';
     /** 播放失败时 */
     'playMusic.playError': 'pause' | 'skip';
+    /** 播放失败时尝试从其他插件找相似歌曲 */
+    'playMusic.tryChangeSourceWhenPlayFail': boolean;
     /** 输出设备 */
     'playMusic.audioOutputDevice': IAudioOutputDevice | null;
     /** 设备变化时 */
     'playMusic.whenDeviceRemoved': 'pause' | 'play';
+
+    /** 均衡器 */
+    'audioEffect.eq': IAudioEffectEqConfig;
+    /** 音效 */
+    'audioEffect.effect': IAudioEffectEffectConfig;
+    /** 音量提升（dB，0 = 关闭） */
+    'audioEffect.boost': number;
+    /** 已安装音效包索引（缓存，可由 fx/packs 原文件重建） */
+    'audioEffect.packs': IInstalledEffectPack[];
 
     /** [darwin only] 显示状态栏歌词 */
     'lyric.enableStatusBarLyric': boolean;
@@ -48,12 +80,18 @@ interface _IAppConfig {
     'lyric.fontData': FontData;
     /** 字体颜色 */
     'lyric.fontColor': string;
+    /** 逐字歌词当前句未唱部分的颜色 */
+    'lyric.unplayedColor': string;
     /** 字体大小 */
     'lyric.fontSize': number;
+    /** 桌面歌词是否显示描边 */
+    'lyric.enableStroke': boolean;
     /** 描边颜色 */
     'lyric.strokeColor': string;
     /** 桌面歌词显示翻译（有翻译时） */
     'lyric.showTranslation': boolean;
+    /** 桌面歌词显示音译（有音译时） */
+    'lyric.showRomanization': boolean;
     /** 桌面歌词双行显示（当前句与下一句） */
     'lyric.doubleLine': boolean;
 

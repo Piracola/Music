@@ -22,7 +22,11 @@ import { REPEAT_MODE_MAP } from '@renderer/common/repeatModeMap';
 import { type IAudioController, createAudioController } from './audioController';
 import PlayQueue from './playQueue';
 import LyricManager from './lyricManager';
+import { setupLyricClock } from './lyricClock';
 import type { ICurrentLyric, IPlayOptions, IResolveSourceOptions } from './types';
+import { isHigherQuality, resolveSourcePreferLocal } from './resolveSourcePreferLocal';
+import { sourceCache } from './sourceCache';
+import { fetchPlaybackSource, localFallback, similarRetry } from './playbackSource';
 import {
     store,
     currentMusicAtom,
@@ -37,12 +41,9 @@ import {
 
 // ─── AppSync 桥接 ───
 
-/** 当前句之后的一句；尚未到第一句时返回第一句 */
+/** 当前句之后的一句；尚未到第一句时返回第一句（背景人声行不算） */
 function getNextLrc(lyric: ICurrentLyric | null) {
-    const items = lyric?.parser?.getLyricItems();
-    if (!items) return null;
-    const current = lyric?.currentLrc;
-    return (current ? items[current.index + 1] : items[0]) ?? null;
+    return lyric?.parser?.getNextItem(lyric.currentLrc) ?? null;
 }
 
 /**
@@ -142,6 +143,8 @@ class TrackPlayer {
     private readonly TRUNCATION_TOLERANCE = 2;
     /** 同一断点反复截断的最大续播次数，超过则放弃续播交给错误处理 */
     private readonly MAX_TRUNCATION_RETRIES = 3;
+    /** 音效模块的接入点（setup 之后可用） */
+    readonly getEffectHost = () => this.audioController.getEffectHost();
 
     // ─── 启动恢复 ───
 
@@ -190,9 +193,12 @@ class TrackPlayer {
 
             try {
                 // 优先使用已下载的本地文件，否则调用插件获取
-                const result = await this.resolveSource(musicItem, defaultQuality);
+                const result = await this.resolveSource(musicItem, defaultQuality, {
+                    skipSimilar: true,
+                });
 
                 if (result?.url && this.isCurrentMusic(savedMusic)) {
+                    localFallback.mark(this.loadSeq, result.url, musicItem);
                     this.audioController.setTrackSource(result, musicItem);
                     this.audioController.seekTo(savedProgress);
                     store.set(qualityAtom, result.quality!);
@@ -209,7 +215,9 @@ class TrackPlayer {
         this.bindAudioEvents();
         this.bindAppSyncCommands();
         setupAppSyncBridge();
+        setupLyricClock(this.audioController, this.lyricManager);
         this.bindMediaSession();
+        pluginManager.onPluginsChanged(() => sourceCache.clear()); // 插件或其设置变了，缓存的链接不再可信
 
         // 6. beforeunload 兜底
         window.addEventListener('beforeunload', () => {
@@ -314,6 +322,7 @@ class TrackPlayer {
             if (!result?.url) throw new Error('No media source');
 
             // 播放
+            localFallback.mark(seq, result.url, musicItem);
             store.set(qualityAtom, result.quality ?? quality);
             this.audioController.setTrackSource(result, musicItem);
             this.audioController.play();
@@ -431,8 +440,8 @@ class TrackPlayer {
 
     resume(): void {
         if (!this.audioController.hasSource) {
-            // 无音源（如恢复失败），尝试重新加载当前曲目
-            const idx = this.playQueue.getCurrentIndex();
+            // 无音源（如恢复失败），尝试重新加载当前曲目；没有当前歌（空队列加入歌曲后）从第一首开始
+            const idx = Math.max(this.playQueue.getCurrentIndex(), 0);
             if (idx >= 0) {
                 this.playIndex(idx, { restartOnSameMedia: true }).catch(() => {});
             }
@@ -499,9 +508,11 @@ class TrackPlayer {
             const fullItem = await playlistManager.getRawMusicItem(current.platform, current.id);
             const musicItem = fullItem ?? (current as IMusic.IMusicItem);
 
-            // 切换音质：仅在音质匹配时使用本地文件
+            // 切换音质：仅在音质匹配时使用本地文件（插件失效时的退路见 resolveSourcePreferLocal）
             const result = await this.resolveSource(musicItem, quality, {
                 requireQualityMatch: true,
+                acceptLocalFallback: (local) =>
+                    isHigherQuality(local.quality, store.get(qualityAtom), QUALITY_KEYS),
             });
             if (superseded()) return null;
 
@@ -509,6 +520,7 @@ class TrackPlayer {
                 // 换源前读取：等待期间用户可能暂停、拖动进度，降级下载中的指令也在此读出
                 const position = this.audioController.position;
                 const shouldPlay = this.audioController.isPlayRequested;
+                localFallback.mark(seq, result.url, musicItem);
                 this.audioController.setTrackSource(result, musicItem);
                 this.audioController.seekTo(position);
                 if (shouldPlay) this.audioController.play();
@@ -516,15 +528,13 @@ class TrackPlayer {
                 store.set(qualityAtom, result.quality!);
                 return result.quality === quality;
             } else {
-                // 无结果，恢复原状态
-                store.set(qualityAtom, prevQuality);
+                // 无结果，恢复播放状态（音质标记切换期间没动过，不回写）
                 store.set(playerStateAtom, this.audioController.playerState);
                 return false;
             }
         } catch {
             if (superseded()) return null;
-            // 切换失败，恢复原音质标记
-            store.set(qualityAtom, prevQuality);
+            // 切换失败，恢复播放状态
             store.set(playerStateAtom, this.audioController.playerState);
             return false;
         }
@@ -630,7 +640,13 @@ class TrackPlayer {
         });
 
         this.audioController.on('error', (_reason, _detail) => {
-            this.handlePlayError(this.playQueue.getCurrentMusic(), _detail);
+            const music = this.playQueue.getCurrentMusic();
+            const at = this.audioController.position;
+            const fallback = () => this.resumeFromTruncation(at, { skipLocal: true }); // 本地下载文件坏了：从出错处在线重播
+            if (localFallback.handle(music, this.loadSeq, fallback)) return;
+            const retry = () => this.resumeFromTruncation(0, { similarOnly: true }); // 换相似歌重播
+            if (!similarRetry.handle(music, this.loadSeq, retry))
+                this.handlePlayError(music, _detail);
         });
 
         this.audioController.on('volumeChange', (volume) => {
@@ -676,6 +692,8 @@ class TrackPlayer {
     // ─── 错误处理 ───
 
     private async handlePlayError(musicItem: IMusicItemSlim | null, _error?: any): Promise<void> {
+        if (musicItem) sourceCache.invalidate(musicItem); // 缓存的链接可能已失效，下次重新解析
+        this.audioController.pause(); // 清掉残留的播放请求（降级 fetch 失败后会保留），之后切音质不自己开播
         this.resetProgress();
         this.consecutiveErrors++;
 
@@ -727,28 +745,38 @@ class TrackPlayer {
 
     /**
      * 流被截断时从断点续播：重新拉源（避免签名 URL 过期）并 seek 回截断位置。
-     * 复用切换音质的原地换源范式，不调 setCurrentMusic（歌曲未变）。
+     * 原地换源、不调 setCurrentMusic（歌曲未变）；播放出错后换相似歌重播也走这里（similarOnly）。
      */
-    private async resumeFromTruncation(seekTime: number): Promise<void> {
+    private async resumeFromTruncation(seekTime: number, opts?: IResolveSourceOptions) {
         const target = this.playQueue.getCurrentMusic();
         if (!target) return;
 
         store.set(playerStateAtom, PlayerState.Buffering);
         const seq = this.loadSeq;
+        const afterError = opts?.similarOnly || opts?.skipLocal;
         try {
             const fullItem = await playlistManager.getRawMusicItem(target.platform, target.id);
             const musicItem = fullItem ?? (target as IMusic.IMusicItem);
-            const result = await this.resolveSource(musicItem, store.get(qualityAtom));
+            sourceCache.invalidate(musicItem); // 续播要拿新链接，不用缓存
+            const result = await this.resolveSource(musicItem, store.get(qualityAtom), opts);
 
             if (seq !== this.loadSeq) return; // 续播期间被切歌，放弃
             if (!result?.url) throw new Error('No media source');
 
+            // 出错后的换源按此刻的播放意图（出错前没在播、换源期间暂停了都不开播）；截断续播照旧开播
+            const shouldPlay = !afterError || this.audioController.isPlayRequested;
+            localFallback.mark(seq, result.url, musicItem);
             this.audioController.setTrackSource(result, musicItem);
             this.audioController.seekTo(seekTime);
-            this.audioController.play();
+            if (shouldPlay) this.audioController.play();
+            else store.set(playerStateAtom, this.audioController.playerState);
+            if (result.quality) store.set(qualityAtom, result.quality);
         } catch (e) {
             if (seq !== this.loadSeq) return;
-            await this.handlePlayError(target, e);
+            // 换源也失败、此刻又没要求播放（暂停了或本来没在播）：停在这首，不按「播放失败时」跳歌开播
+            if (afterError && !this.audioController.isPlayRequested) {
+                store.set(playerStateAtom, this.audioController.playerState);
+            } else await this.handlePlayError(target, e);
         }
     }
 
@@ -805,15 +833,9 @@ class TrackPlayer {
         // 指定了目标音质时，仅在音质匹配时使用本地文件
         if (targetQuality && downloaded.quality !== targetQuality) return null;
 
-        // 校验文件是否仍存在（用户可能手动删除）
+        // 校验文件是否仍存在（用户可能手动删除，或外接盘没挂上）
         const exists = await fsUtil.isFile(downloaded.path);
-        if (!exists) {
-            // 文件已被外部删除，清理下载记录（不删文件，因为已不存在）
-            downloadManager
-                .removeDownload(musicItem.platform, String(musicItem.id), false)
-                .catch(() => {});
-            return null;
-        }
+        if (!exists) return null; // 记录留给启动巡检清：盘没挂上（空挂载点）时这里分辨不了
 
         return {
             url: fsUtil.addFileScheme(downloaded.path),
@@ -832,28 +854,27 @@ class TrackPlayer {
         return config === 'higher' ? 'higher' : 'lower';
     }
 
-    /**
-     * 解析音源：优先使用已下载的本地文件，否则调用插件获取。
-     */
+    /** 解析音源：优先使用已下载的本地文件，否则调用插件获取（见 resolveSourcePreferLocal） */
     private async resolveSource(
         musicItem: IMusic.IMusicItem,
         quality: IMusic.IQualityKey,
         opts?: IResolveSourceOptions,
     ): Promise<IPlugin.IMediaSourceResult | null> {
-        const localSource = await this.tryLocalSource(
-            musicItem,
-            opts?.requireQualityMatch ? quality : undefined,
-        );
-        return (
-            localSource ??
-            (await pluginManager.adapters.getMediaSource({
-                hash: pluginManager.getPluginByPlatform(musicItem.platform)?.hash ?? '',
-                musicItem,
-                quality,
-                qualityOrder: QUALITY_KEYS,
-                qualityFallbackOrder: this.getQualityFallbackOrder(),
-            }))
-        );
+        return resolveSourcePreferLocal({
+            quality,
+            requireQualityMatch: opts?.requireQualityMatch,
+            skipLocal: opts?.skipLocal,
+            acceptLocalFallback: opts?.acceptLocalFallback,
+            tryLocal: (targetQuality) => this.tryLocalSource(musicItem, targetQuality),
+            fetchFromPlugin: () =>
+                fetchPlaybackSource(opts, {
+                    hash: pluginManager.getPluginByPlatform(musicItem.platform)?.hash ?? '',
+                    musicItem,
+                    quality,
+                    qualityOrder: QUALITY_KEYS,
+                    qualityFallbackOrder: this.getQualityFallbackOrder(),
+                }),
+        });
     }
 }
 

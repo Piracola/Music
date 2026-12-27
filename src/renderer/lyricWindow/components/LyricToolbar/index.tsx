@@ -18,6 +18,7 @@ import {
     AlignHorizontalJustifyCenter,
     Rows2,
 } from 'lucide-react';
+import { Romanization } from '@renderer/common/icons';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@common/cn';
 import { PlayerState } from '@common/constant';
@@ -81,6 +82,8 @@ function UnlockedToolbar({ visible }: { visible: boolean }) {
     const { t } = useTranslation();
     const [showTranslation] = useConfigValue('lyric.showTranslation');
     const isTranslationOn = showTranslation ?? true;
+    const [showRomanization] = useConfigValue('lyric.showRomanization');
+    const isRomanizationOn = showRomanization ?? false;
     const [doubleLine] = useConfigValue('lyric.doubleLine');
     const isDoubleLine = doubleLine ?? false;
 
@@ -160,6 +163,18 @@ function UnlockedToolbar({ visible }: { visible: boolean }) {
                 }}
             >
                 <Languages size={16} />
+            </button>
+
+            {/* ── 音译 ── */}
+            <button
+                className={cn('lyric-toolbar__btn', isRomanizationOn && 'is-active')}
+                type="button"
+                title={t(isRomanizationOn ? 'lyric.hide_romanization' : 'lyric.show_romanization')}
+                onClick={() => {
+                    appConfig.setConfig({ 'lyric.showRomanization': !isRomanizationOn });
+                }}
+            >
+                <Romanization size={16} />
             </button>
 
             <span className="lyric-toolbar__sep" />

@@ -16,6 +16,7 @@
         "format:check": "prettier . --check",
         "lint": "eslint ./src",
         "lint:fix": "eslint ./src --fix",
+        "test": "node --no-experimental-strip-types --require ./scripts/test/register.cjs --test \"src/**/*.test.ts\"",
         "lint-staged": "lint-staged",
         "prepare": "husky"
     },
@@ -52,8 +53,6 @@
         "@svgr/webpack": "^8.1.0",
         "@timfish/forge-externals-plugin": "^0.2.2",
         "@types/better-sqlite3": "^9.6.0",
-        "@types/he": "^1.2.3",
-        "@types/qs": "^6.15.1",
         "@types/react": "^19.3.3",
         "@types/react-dom": "^19.3.0",
         "@types/yauzl": "^3.4.0",
@@ -84,16 +83,11 @@
         "@dnd-kit/utilities": "^3.2.2",
         "axios": "^1.21.1",
         "better-sqlite3": "^13.2.0",
-        "big-integer": "^1.6.52",
         "blurhash": "^2.0.5",
-        "cheerio": "^1.2.0",
         "compare-versions": "^6.1.1",
-        "crypto-js": "^4.2.0",
-        "dayjs": "^1.11.23",
         "dompurify": "^3.5.0",
         "eventemitter3": "^5.0.4",
         "framer-motion": "^14.14.0",
-        "he": "^1.2.0",
         "hls.js": "^1.7.4",
         "http-proxy-agent": "^9.1.0",
         "https-proxy-agent": "^9.1.0",
@@ -106,7 +100,6 @@
         "music-metadata": "^11.16.1",
         "nanoid": "^5.1.16",
         "p-queue": "^9.3.5",
-        "qs": "^6.17.1",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
         "react-i18next": "^18.0.3",
@@ -115,8 +108,10 @@
         "sharp": "^0.35.5",
         "taglib-wasm": "2.5.1",
         "tinykeys": "^4.0.1",
+        "tough-cookie": "^6.1.1",
         "webdav": "^5.10.0",
-        "yauzl": "^3.4.0"
+        "yauzl": "^3.4.0",
+        "yazl": "^3.3.1"
     },
     "lint-staged": {
         "src/**/*.{js,jsx,ts,tsx,mjs,cjs}": [

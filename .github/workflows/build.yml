@@ -1,19 +1,65 @@
-name: Build
+name: Build Desktop
+run-name: 构建桌面版 · ${{ github.ref_name }}${{ (inputs.platform || 'all') != 'all' && format(' · {0}', inputs.platform) || '' }}
 
+# 默认构建全部平台安装包并上传为 Artifact（保留 30 天），不直接对外发版。
+#   - 发版：手动运行 "Release" 工作流，填入本次构建的 run_id。
+#   - 手动触发：用于冒烟测试；测过的包要原样发布时，手动运行 "Release" 并填本次的 run_id。
+#     手动触发可以只选一个平台，方便打包自测；这样的构建 Release 不收。被调用时总是构建全部平台。
+# 只有仓库拥有者能执行（actor 与 triggering_actor 都须是拥有者），不设审批。
+# 每个任务限时 60 分钟：曾有任务卡在 apt-get update 上跑满 6 小时。
+# 分发流程与契约见 scripts/release/DISTRIBUTION.md。
 on:
+    workflow_call:
+        inputs:
+            ref:
+                description: '要构建的提交'
+                required: true
+                type: string
     workflow_dispatch:
+        inputs:
+            platform:
+                description: '构建哪个平台（all = 全部；单平台只用于测试，Release 不收）'
+                required: true
+                default: all
+                type: choice
+                options:
+                    - all
+                    - win32-x64
+                    - win32-x64-legacy
+                    - darwin-arm64
+                    - darwin-x64
+                    - darwin-x64-legacy
+                    - linux-amd64
+                    - linux-arm64
+
+permissions:
+    contents: read
 
 jobs:
     build-meta:
+        # 其余构建任务都依赖本任务，非拥有者触发时整次构建跳过
+        if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
         runs-on: ubuntu-latest
+        timeout-minutes: 60
         steps:
             - uses: actions/checkout@v5
+              with:
+                  # 被调用时构建传入的版本提交
+                  ref: ${{ inputs.ref || github.sha }}
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: 22
+            - name: Release script tests
+              run: node --test 'scripts/release/test/*.test.mjs'
             - name: Generate build metadata
+              env:
+                  PLATFORM: ${{ inputs.platform || 'all' }}
               run: |
-                  VERSION=$(node -p "require('./package.json').version")
-                  BRANCH=${GITHUB_REF_NAME}
-                  COMMIT=${GITHUB_SHA}
-                  echo "{\"branch\":\"${BRANCH}\",\"version\":\"${VERSION}\",\"commit\":\"${COMMIT}\"}" > build-meta.json
+                  set -euo pipefail
+                  # 用 jq 生成，分支名里的引号等字符不会把 JSON 写坏；platform 供 Release 拒收单平台构建
+                  jq -n --arg branch "$GITHUB_REF_NAME" --arg version "$(node -p "require('./package.json').version")" \
+                    --arg commit "$(git rev-parse HEAD)" --arg platform "$PLATFORM" \
+                    '{branch: $branch, version: $version, commit: $commit, platform: $platform}' > build-meta.json
                   cat build-meta.json
             - uses: actions/upload-artifact@v6
               with:
@@ -22,9 +68,16 @@ jobs:
                   retention-days: 30
 
     build-windows:
+        needs: build-meta
+        # 每个任务自己再判一次：「重跑失败的任务」会沿用已成功的 build-meta，不会重新判定
+        if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && ((inputs.platform || 'all') == 'all' || inputs.platform == 'win32-x64')
         runs-on: windows-latest
+        timeout-minutes: 60
         steps:
             - uses: actions/checkout@v5
+              with:
+                  # 被调用时构建传入的版本提交
+                  ref: ${{ inputs.ref || github.sha }}
             - uses: pnpm/action-setup@v5
               with:
                   version: 9
@@ -44,18 +97,11 @@ jobs:
                   $pre = if ($version -match '-.*?(\d+)$') { $Matches[1] } else { '0' }
                   echo "VERSION_INFO=$base.$pre" >> $env:GITHUB_ENV
             - run: pnpm run package
-            - name: Install Inno Setup
-              shell: pwsh
-              run: |
-                  choco install innosetup --no-progress -y
-                  # Inno Setup 官方不附中文语言文件，CI 里现取一份放进 Languages 目录
-                  $langDir = "${env:ProgramFiles(x86)}\Inno Setup 6\Languages"
-                  Invoke-WebRequest -Uri "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl" -OutFile (Join-Path $langDir "ChineseSimplified.isl")
+            - uses: ./.github/actions/setup-inno
             - name: Build installer
               shell: pwsh
               run: |
-                  $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-                  & $iscc "/DMyAppVersion=$env:VERSION" "/DMyVersionInfo=$env:VERSION_INFO" "./release/build-windows.iss"
+                  & $env:ISCC "/DMyAppVersion=$env:VERSION" "/DMyVersionInfo=$env:VERSION_INFO" "./release/build-windows.iss"
                   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             - name: Rename setup file
               run: |
@@ -72,16 +118,25 @@ jobs:
                   name: MusicFree-${{ env.VERSION }}-win32-x64-setup
                   path: ./out/MusicFree-${{ env.VERSION }}-win32-x64-setup.exe
                   retention-days: 30
+                  if-no-files-found: error
             - uses: actions/upload-artifact@v6
               with:
                   name: MusicFree-${{ env.VERSION }}-win32-x64-portable
                   path: ./out/MusicFree-${{ env.VERSION }}-win32-x64-portable.zip
                   retention-days: 30
+                  if-no-files-found: error
 
     build-windows-legacy:
+        needs: build-meta
+        # 每个任务自己再判一次：「重跑失败的任务」会沿用已成功的 build-meta，不会重新判定
+        if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && ((inputs.platform || 'all') == 'all' || inputs.platform == 'win32-x64-legacy')
         runs-on: windows-latest
+        timeout-minutes: 60
         steps:
             - uses: actions/checkout@v5
+              with:
+                  # 被调用时构建传入的版本提交
+                  ref: ${{ inputs.ref || github.sha }}
             - uses: pnpm/action-setup@v5
               with:
                   version: 9
@@ -113,18 +168,12 @@ jobs:
                     Copy-Item $_.FullName $target -Force
                   }
             - run: pnpm run package
-            - name: Install Inno Setup
-              shell: pwsh
-              run: |
-                  choco install innosetup --no-progress -y
-                  # Inno Setup 官方不附中文语言文件，CI 里现取一份放进 Languages 目录
-                  $langDir = "${env:ProgramFiles(x86)}\Inno Setup 6\Languages"
-                  Invoke-WebRequest -Uri "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl" -OutFile (Join-Path $langDir "ChineseSimplified.isl")
+            - uses: ./.github/actions/setup-inno
+            # Win7/8 构建保留原生向导（自绘界面依赖的系统能力在 Win7 上不完整）
             - name: Build installer
               shell: pwsh
               run: |
-                  $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-                  & $iscc "/DMyAppVersion=$env:VERSION" "/DMyVersionInfo=$env:VERSION_INFO" "./release/build-windows.iss"
+                  & $env:ISCC "/DMyAppVersion=$env:VERSION" "/DMyVersionInfo=$env:VERSION_INFO" /DLegacyWizard "./release/build-windows.iss"
                   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             - name: Rename setup file
               run: |
@@ -141,16 +190,25 @@ jobs:
                   name: MusicFree-${{ env.VERSION }}-win32-x64-legacy-setup
                   path: ./out/MusicFree-${{ env.VERSION }}-win32-x64-legacy-setup.exe
                   retention-days: 30
+                  if-no-files-found: error
             - uses: actions/upload-artifact@v6
               with:
                   name: MusicFree-${{ env.VERSION }}-win32-x64-legacy-portable
                   path: ./out/MusicFree-${{ env.VERSION }}-win32-x64-legacy-portable.zip
                   retention-days: 30
+                  if-no-files-found: error
 
     build-macos-x64:
+        needs: build-meta
+        # 每个任务自己再判一次：「重跑失败的任务」会沿用已成功的 build-meta，不会重新判定
+        if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && ((inputs.platform || 'all') == 'all' || inputs.platform == 'darwin-x64')
         runs-on: macos-15-intel
+        timeout-minutes: 60
         steps:
             - uses: actions/checkout@v5
+              with:
+                  # 被调用时构建传入的版本提交
+                  ref: ${{ inputs.ref || github.sha }}
             - uses: pnpm/action-setup@v5
               with:
                   version: 9
@@ -173,11 +231,19 @@ jobs:
                   name: MusicFree-${{ env.VERSION }}-darwin-x64
                   path: ./out/make/MusicFree-${{ env.VERSION }}-darwin-x64.dmg
                   retention-days: 30
+                  if-no-files-found: error
 
     build-macos-arm64:
+        needs: build-meta
+        # 每个任务自己再判一次：「重跑失败的任务」会沿用已成功的 build-meta，不会重新判定
+        if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && ((inputs.platform || 'all') == 'all' || inputs.platform == 'darwin-arm64')
         runs-on: macos-latest
+        timeout-minutes: 60
         steps:
             - uses: actions/checkout@v5
+              with:
+                  # 被调用时构建传入的版本提交
+                  ref: ${{ inputs.ref || github.sha }}
             - uses: pnpm/action-setup@v5
               with:
                   version: 9
@@ -200,13 +266,69 @@ jobs:
                   name: MusicFree-${{ env.VERSION }}-darwin-arm64
                   path: ./out/make/MusicFree-${{ env.VERSION }}-darwin-arm64.dmg
                   retention-days: 30
+                  if-no-files-found: error
+
+    # macOS 10.13～12 用的旧版：Electron 45 要求 macOS 13+，这里沿用 Windows 旧版的 Electron 22（x64 最低 10.13）。
+    # 只出 x64：停在 13 以下的都是 Intel 机型；Apple 芯片机型都能升级到 13+，也能经 Rosetta 运行本包。
+    build-macos-x64-legacy:
+        needs: build-meta
+        # 每个任务自己再判一次：「重跑失败的任务」会沿用已成功的 build-meta，不会重新判定
+        if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && ((inputs.platform || 'all') == 'all' || inputs.platform == 'darwin-x64-legacy')
+        runs-on: macos-15-intel
+        timeout-minutes: 60
+        steps:
+            - uses: actions/checkout@v5
+              with:
+                  # 被调用时构建传入的版本提交
+                  ref: ${{ inputs.ref || github.sha }}
+            - uses: pnpm/action-setup@v5
+              with:
+                  version: 9
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: 22
+                  cache: pnpm
+            - name: Fix node-gyp for Python 3.12+
+              run: pip install setuptools
+            # 与 build-windows-legacy 相同：先改版本再一次性安装
+            - name: Use Electron 22 and better-sqlite3 12
+              run: npm pkg set 'devDependencies.electron=^22.3.27' 'dependencies.better-sqlite3=12.11.1'
+            - run: pnpm install --no-frozen-lockfile
+            - name: Read version
+              run: |
+                  VERSION=$(node -p "require('./package.json').version")
+                  echo "VERSION=$VERSION" >> $GITHUB_ENV
+            # *.win7.ts 是 Electron 22 / Node 16 的兼容，与 Windows 无关，两个旧版共用
+            - name: Override legacy compatibility files
+              run: |
+                  find . -path ./node_modules -prune -o -name '*.win7.ts' -print | while read -r f; do
+                    echo "Overriding: ${f%.win7.ts}.ts"
+                    cp "$f" "${f%.win7.ts}.ts"
+                  done
+            # 不写 `--`：pnpm 会把 `--` 原样传给 forge，其后的 --arch 被当成位置参数忽略
+            - run: pnpm run make --arch=x64
+            - name: Rename DMG
+              run: mv "./out/make/dmg/x64/MusicFree-${{ env.VERSION }}-x64.dmg" "./out/make/MusicFree-${{ env.VERSION }}-darwin-x64-legacy.dmg"
+            - uses: actions/upload-artifact@v6
+              with:
+                  name: MusicFree-${{ env.VERSION }}-darwin-x64-legacy
+                  path: ./out/make/MusicFree-${{ env.VERSION }}-darwin-x64-legacy.dmg
+                  retention-days: 30
+                  if-no-files-found: error
 
     build-linux:
+        needs: build-meta
+        # 每个任务自己再判一次：「重跑失败的任务」会沿用已成功的 build-meta，不会重新判定
+        if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && ((inputs.platform || 'all') == 'all' || inputs.platform == 'linux-amd64')
         # ubuntu-latest 已是 26.04，自带 rpm 6；electron-installer-redhat 生成的 spec 在 rpm 4.20+ 上找不到待打包文件
         # （electron-userland/electron-installer-redhat#343），固定 24.04 与 arm64 任务一致
         runs-on: ubuntu-24.04
+        timeout-minutes: 60
         steps:
             - uses: actions/checkout@v5
+              with:
+                  # 被调用时构建传入的版本提交
+                  ref: ${{ inputs.ref || github.sha }}
             - name: Install system dependencies
               run: sudo apt-get update && sudo apt-get install -y rpm
             - uses: pnpm/action-setup@v5
@@ -239,16 +361,25 @@ jobs:
                   name: MusicFree-${{ env.VERSION }}-linux-amd64-deb
                   path: ./out/make/deb/x64/MusicFree-${{ env.VERSION }}-linux-amd64.deb
                   retention-days: 30
+                  if-no-files-found: error
             - uses: actions/upload-artifact@v6
               with:
                   name: MusicFree-${{ env.VERSION }}-linux-amd64-rpm
                   path: ./out/make/rpm/x64/MusicFree-${{ env.VERSION }}-linux-amd64.rpm
                   retention-days: 30
+                  if-no-files-found: error
 
     build-linux-arm64:
+        needs: build-meta
+        # 每个任务自己再判一次：「重跑失败的任务」会沿用已成功的 build-meta，不会重新判定
+        if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && ((inputs.platform || 'all') == 'all' || inputs.platform == 'linux-arm64')
         runs-on: ubuntu-24.04-arm
+        timeout-minutes: 60
         steps:
             - uses: actions/checkout@v5
+              with:
+                  # 被调用时构建传入的版本提交
+                  ref: ${{ inputs.ref || github.sha }}
             - name: Install system dependencies
               run: sudo apt-get update && sudo apt-get install -y rpm
             - uses: pnpm/action-setup@v5
@@ -281,8 +412,10 @@ jobs:
                   name: MusicFree-${{ env.VERSION }}-linux-arm64-deb
                   path: ./out/make/deb/arm64/MusicFree-${{ env.VERSION }}-linux-arm64.deb
                   retention-days: 30
+                  if-no-files-found: error
             - uses: actions/upload-artifact@v6
               with:
                   name: MusicFree-${{ env.VERSION }}-linux-arm64-rpm
                   path: ./out/make/rpm/arm64/MusicFree-${{ env.VERSION }}-linux-arm64.rpm
                   retention-days: 30
+                  if-no-files-found: error

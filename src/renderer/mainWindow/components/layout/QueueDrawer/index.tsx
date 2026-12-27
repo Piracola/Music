@@ -16,11 +16,13 @@ import { Virtuoso } from 'react-virtuoso';
 import { X, Play, ListMusic } from 'lucide-react';
 import { cn } from '@common/cn';
 import { isSameMedia } from '@common/mediaKey';
+import { sourceLabel } from '@common/sourceLabel';
 import type { IMusicItemSlim } from '@appTypes/infra/playlist';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { useCurrentMusic, useMusicQueue } from '@renderer/mainWindow/core/trackPlayer/hooks';
 import Drawer from '../../ui/Drawer';
 import { queueDrawerOpenAtom, closeQueueDrawer } from './queueDrawerState';
+import { fullscreenPlayerOpenAtom } from '../FullscreenPlayer/fullscreenPlayerState';
 import './index.scss';
 import { showContextMenu } from '../../ui/ContextMenu/contextMenuManager';
 import { PLAY_QUEUE_PLAYLIST_ID } from '@infra/playlist/common/constant';
@@ -119,7 +121,9 @@ const QueueItemRow = React.memo(function QueueItemRow({
                 <div className="l-queue-drawer__item-title">{item.title}</div>
                 <div className="l-queue-drawer__item-meta">
                     <span className="l-queue-drawer__item-artist">{item.artist}</span>
-                    <span className="l-queue-drawer__item-source">{item.platform}</span>
+                    <span className="l-queue-drawer__item-source">
+                        {sourceLabel(item.platform, t)}
+                    </span>
                 </div>
             </div>
 
@@ -166,6 +170,8 @@ const virtuosoComponents = { List: VirtuosoList };
 export default function QueueDrawer() {
     const { t } = useTranslation();
     const open = useAtomValue(queueDrawerOpenAtom);
+    // 在播放详情页上打开时盖在详情页上面，底部让出详情页的底栏
+    const overFullscreen = useAtomValue(fullscreenPlayerOpenAtom);
     const queue = useMusicQueue();
     const currentMusic = useCurrentMusic();
 
@@ -267,7 +273,9 @@ export default function QueueDrawer() {
             closable={false}
             showOverlay={false}
             closeOnClickOutside
-            className="l-queue-drawer"
+            // 详情页上的 Esc 由详情页统一一层层关（右键菜单、弹窗开着时只关它们），抽屉自己不再听
+            closeOnEscape={!overFullscreen}
+            className={cn('l-queue-drawer', overFullscreen && 'is-over-fullscreen')}
         >
             {/* Custom header — Drawer closable=false, 我们自己画 header */}
             {header}

@@ -2,10 +2,10 @@
  * pluginManager — 主进程层
  *
  * 管理插件的完整生命周期：
- * - 插件加载：从磁盘读取 .js 文件，在沙箱中执行
+ * - 插件加载：从磁盘读取 .js 文件，在隔离的运行时里执行（见 pluginHost）
  * - 插件安装/卸载/更新：支持 URL 和本地路径
  * - 插件方法调用：统一入口 callPluginMethod，含标准化处理
- * - 插件缓存：生成 .plugin-cache.json 供 preload 首帧渲染
+ * - 插件缓存：生成 .plugin-cache.json 供 preload 首帧渲染，代码没变的插件下次启动不用再执行
  * - 内建插件注册：支持 registerBuiltinPlugin
  *
  * 遵循 infra 模块规范：class 单例 + setup() 幂等初始化。
@@ -14,9 +14,9 @@
 import fs from 'fs';
 import path from 'path';
 import { BrowserWindow, ipcMain } from 'electron';
-import { nanoid } from 'nanoid';
-import { compare } from 'compare-versions';
 import axios from 'axios';
+import type { RuntimeBridge } from '@infra/pluginHost/main/host/runtimeBridge';
+import type { RuntimePool } from '@infra/pluginHost/main/host/runtimePool';
 import type { IWindowManager } from '@appTypes/main/windowManager';
 import type {
     ICallPluginMethodParams,
@@ -44,19 +44,16 @@ import {
     PLUGIN_CACHE_FILE_NAME,
     PLUGIN_META_FILE_NAME,
 } from '../common/constant';
+import { computeHash, extractPluginDelegate, type ILoadedPlugin } from './loadedPlugin';
 import {
-    computeHash,
-    executePluginCode,
-    extractPluginDelegate,
-    type ISandboxOptions,
-} from './pluginSandbox';
+    readInstalledPlugins,
+    readPluginSource,
+    readProbeCache,
+    writePluginCache,
+} from './pluginLoader';
+import { createPluginRuntime, withStatus } from './pluginRuntime';
 import { PluginStorage } from './pluginStorage';
-import {
-    methodNormalizers,
-    PLAYLIST_METHOD_FALLBACKS,
-    toInternalMethodName,
-    toPluginSearchType,
-} from './normalizer';
+import { methodNormalizers, toInternalMethodName } from './normalizer';
 import type { IAppConfigReader } from '@appTypes/infra/appConfig';
 import type { IMediaMetaProvider } from '@appTypes/infra/mediaMeta';
 import type { IMusicItemProvider } from '@appTypes/infra/playlist';
@@ -64,16 +61,15 @@ import { getLyricAdapter, type IGetLyricParams } from './getLyricAdapter';
 import { getMediaSourceAdapter, type IGetMediaSourceAdapterParams } from './getMediaSourceAdapter';
 import { openWebLogin } from './webLogin';
 import { findWebLoginPreset } from '../common/webLoginPresets';
-
-/** 已加载的插件记录 */
-interface ILoadedPlugin {
-    /** 插件实例（含方法） */
-    instance: IPlugin.IPluginInstance;
-    /** 插件代码哈希 */
-    hash: string;
-    /** 可序列化的代理对象 */
-    delegate: IPlugin.IPluginDelegate;
-}
+import { importLegacyMeta } from './legacyPluginMeta';
+import { searchWithPluginType } from './legacyPlaylistSearch';
+import {
+    applyPluginUpdate,
+    dropDuplicate,
+    installPluginCode,
+    type IPluginUpdateHost,
+} from './pluginUpdate';
+import { readRecordSync, writeFileAtomicSync } from './dataFile';
 
 /** 是否为 http(s) 地址（与安装时判断远程地址的方式一致） */
 function isHttpUrl(value: string): boolean {
@@ -84,6 +80,7 @@ class PluginManager {
     private isSetup = false;
     private windowManager: IWindowManager | null = null;
     private pluginStorage: PluginStorage | null = null;
+    private runtime!: RuntimePool;
     private appConfigReader: IAppConfigReader | null = null;
     private mediaMeta!: IMediaMetaProvider;
     private musicItemProvider!: IMusicItemProvider;
@@ -93,9 +90,13 @@ class PluginManager {
 
     /** 内建插件注册表：platform → instance */
     private builtinPlugins = new Map<string, IPlugin.IPluginInstance>();
+    /** 内建插件的 hash，清理残留 meta 时跳过 */
+    private builtinHashes = new Set<string>();
 
     /** 插件 meta（排序、用户变量） */
     private pluginMeta: IPluginMetaAll = {};
+    /** 原有 meta 没读出来时不能写，否则会盖掉全部插件的设置 */
+    private canSaveMeta = true;
 
     /**
      * 刚卸载掉的插件留下的用户变量：platform → 变量表，只在本次运行内有效。
@@ -127,6 +128,9 @@ class PluginManager {
         appConfigReader: IAppConfigReader;
         mediaMeta: IMediaMetaProvider;
         musicItemProvider: IMusicItemProvider;
+        runtimeBridge: RuntimeBridge;
+        /** 当前播放的歌曲 */
+        getCurrentMusic: () => { platform: string } | null | undefined;
         windowManager?: IWindowManager;
     }): void {
         if (this.isSetup) return;
@@ -150,6 +154,19 @@ class PluginManager {
 
         // 初始化插件存储
         this.pluginStorage = new PluginStorage(userDataPath);
+        this.runtime = createPluginRuntime({
+            bridge: deps.runtimeBridge,
+            storage: this.pluginStorage,
+            appConfigReader: deps.appConfigReader,
+            findHash: (platform) => this.findPluginByPlatform(platform)?.hash,
+            getPlayingPlatform: () => {
+                const plugin = this.findPluginByPlatform(deps.getCurrentMusic()?.platform);
+                if (!plugin) return undefined;
+                const hash = this.resolveSourceRedirectHash(plugin.hash);
+                return this.plugins.get(hash)?.instance.platform;
+            },
+            onStatusChange: () => this.broadcastPlugins(),
+        });
 
         // 加载 meta
         this.loadMeta();
@@ -185,10 +202,10 @@ class PluginManager {
     ): Promise<import('@appTypes/infra/pluginManager').IGetMediaSourceResult | null> {
         await this.pluginsReadyPromise;
         const plugin = this.findPluginByPlatform(musicItem.platform);
-        if (!plugin) return null;
-        const resolvedHash = this.resolveSourceRedirectHash(plugin.hash);
+        // 找不到插件时 hash 为空，adapter 直接按下载规则用条目自带的音源
+        const hash = plugin ? this.resolveSourceRedirectHash(plugin.hash) : '';
         return getMediaSourceAdapter(
-            { musicItem, quality, qualityOrder, qualityFallbackOrder, hash: resolvedHash },
+            { musicItem, quality, qualityOrder, qualityFallbackOrder, hash, downloadable: true },
             (p) => this.callPluginMethod(p),
         );
     }
@@ -200,12 +217,14 @@ class PluginManager {
      */
     public registerBuiltinPlugin(instance: IPlugin.IPluginInstance, hash: string): void {
         this.builtinPlugins.set(instance.platform, instance);
+        this.builtinHashes.add(hash);
 
         const delegate = extractPluginDelegate(instance, hash);
-        const loaded: ILoadedPlugin = { instance, hash, delegate };
-        this.plugins.set(hash, loaded);
-
-        this.onPluginListChanged();
+        // 启动期间只登记，等插件都读完再一起发布
+        this.pluginsReadyPromise = this.pluginsReadyPromise.then(() => {
+            this.plugins.set(hash, { instance, hash, delegate });
+            this.onPluginListChanged();
+        });
     }
 
     /** 应用退出时调用 */
@@ -220,8 +239,8 @@ class PluginManager {
      * JSON 格式：{ plugins: [{ url: "https://..." }, ...] }
      */
     public async installPlugin(urlOrPath: string): Promise<IInstallPluginResult> {
-        // JSON 批量安装支持
-        if (urlOrPath.endsWith('.json')) {
+        // JSON 批量安装支持（扩展名不区分大小写，和安装弹窗识别插件文件的规则一致）
+        if (urlOrPath.toLowerCase().endsWith('.json')) {
             return this.installPluginsFromJson(urlOrPath);
         }
 
@@ -290,7 +309,8 @@ class PluginManager {
         );
 
         // 获取所有插件 meta
-        ipcMain.handle(IPC_GET_ALL_PLUGIN_META, () => {
+        ipcMain.handle(IPC_GET_ALL_PLUGIN_META, async () => {
+            await this.pluginsReadyPromise;
             return this.pluginMeta;
         });
 
@@ -334,53 +354,29 @@ class PluginManager {
 
     // ─── 插件加载 ───
 
-    /** 从磁盘加载全部插件 */
+    /** 登记磁盘上的全部插件；代码没变的不执行 */
     private async loadAllPlugins(): Promise<void> {
         try {
-            const files = fs.readdirSync(this.pluginBasePath).filter((f) => f.endsWith('.js'));
-            const loadedHashes = new Set<string>(this.plugins.keys()); // 包含已注册的内建插件
-            let hadFailure = false;
-
-            for (const file of files) {
-                const filePath = path.join(this.pluginBasePath, file);
-
-                try {
-                    const code = fs.readFileSync(filePath, 'utf-8');
-                    const hash = computeHash(code);
-
-                    // 跳过空哈希和重复哈希
-                    if (!hash || loadedHashes.has(hash)) {
-                        continue;
-                    }
-
-                    const instance = executePluginCode(
-                        code,
-                        hash,
-                        this.pluginStorage!,
-                        filePath,
-                        this.buildSandboxOptions(hash),
-                    );
-                    if (!instance) {
-                        hadFailure = true;
-                        continue;
-                    }
-
-                    const delegate = extractPluginDelegate(instance, hash);
-                    this.plugins.set(hash, { instance, hash, delegate });
-                    loadedHashes.add(hash);
-                } catch (err) {
-                    hadFailure = true;
-                    console.error(`[PluginManager] Failed to load plugin file ${file}:`, err);
-                }
+            const { plugins, losers, isComplete, hasUnusableFiles } = await readInstalledPlugins(
+                this.pluginBasePath,
+                this.runtime,
+                readProbeCache(this.cachePath),
+                (platform) => this.builtinPlugins.has(platform),
+            );
+            for (const plugin of plugins) this.addPlugin(plugin);
+            let allLosersDropped = true;
+            for (const plugin of losers) {
+                if (!dropDuplicate(this.updateHost, plugin)) allLosersDropped = false;
             }
 
             console.log(`[PluginManager] Loaded ${this.plugins.size} plugins`);
 
             // 清掉「插件已不存在」的残留记录：换过几次包的机器会攒下一堆，
-            // 里面还留着旧的登录凭据。有文件加载失败时不清理，免得被临时故障洗掉配置。
-            if (!hadFailure) {
+            // 里面还留着旧的登录凭据。有文件这次没用上、或落选副本的数据还没交接出去时
+            // 不清理，免得被临时故障洗掉配置。
+            if (!hasUnusableFiles && allLosersDropped) {
                 const staleHashes = Object.keys(this.pluginMeta).filter(
-                    (key) => !this.plugins.has(key),
+                    (key) => !this.plugins.has(key) && !this.builtinHashes.has(key),
                 );
                 if (staleHashes.length) {
                     for (const staleHash of staleHashes) {
@@ -390,6 +386,13 @@ class PluginManager {
                 }
             }
 
+            importLegacyMeta(
+                this.pluginMeta,
+                this.plugins.values(),
+                () => this.saveMeta(),
+                this.appConfigReader,
+                isComplete,
+            );
             // 为没有 order 的插件分配默认值，避免更新后 hash 变化导致顺序乱掉
             this.assignDefaultOrder();
 
@@ -398,6 +401,27 @@ class PluginManager {
         } catch (err) {
             console.error('[PluginManager] Failed to load plugins:', err);
         }
+    }
+
+    /** 登记插件，不执行；同 platform 已有时换成这一份 */
+    private addPlugin(plugin: ILoadedPlugin): void {
+        const { hash, instance } = plugin;
+        const current = this.findPluginByPlatform(instance.platform);
+        if (current) this.plugins.delete(current.hash);
+        this.plugins.set(hash, plugin);
+        this.runtime.register({
+            platform: instance.platform,
+            hash,
+            readSource: () => readPluginSource(plugin),
+            getUserVariables: () => this.pluginMeta[hash]?.userVariables ?? {},
+        });
+        // 卸载后换包重新导入：沿用刚卸掉那份留下的用户变量（旧 meta 已随卸载删除）
+        const inherited = this.removedVariables.get(instance.platform);
+        if (inherited && !this.pluginMeta[hash]?.userVariables) {
+            this.pluginMeta[hash] = { ...this.pluginMeta[hash], userVariables: { ...inherited } };
+            this.saveMeta();
+        }
+        this.removedVariables.delete(instance.platform);
     }
 
     // ─── 插件调用核心 ───
@@ -430,12 +454,8 @@ class PluginManager {
         const pluginPlatform = instance.platform;
         const normalizer = methodNormalizers[method];
 
-        // 检查插件是否实现了该方法（歌单相关方法没有新名时改调旧名）
-        const fallback =
-            PLAYLIST_METHOD_FALLBACKS[method as keyof typeof PLAYLIST_METHOD_FALLBACKS];
-        const ownFn = (instance as any)[method];
-        const methodFn =
-            typeof ownFn === 'function' || !fallback ? ownFn : (instance as any)[fallback];
+        // 检查插件是否实现了该方法（只实现旧名的，运行时已换成新名）
+        const methodFn = (instance as any)[method];
         if (typeof methodFn !== 'function') {
             // 使用默认返回值（如有）
             if (normalizer?.defaultResult) {
@@ -451,16 +471,16 @@ class PluginManager {
         if (normalizer?.beforeCall) {
             processedArgs = normalizer.beforeCall(processedArgs);
         }
-        if (method === 'search') {
-            processedArgs[2] = toPluginSearchType(processedArgs[2], instance.supportedSearchType);
-        }
 
         // 调用插件方法
-        let result = await methodFn.apply(instance, processedArgs);
+        const invoke = (...it: unknown[]) => methodFn.apply(instance, it);
+        let result = await (method === 'search'
+            ? searchWithPluginType(instance, processedArgs, invoke)
+            : invoke(...processedArgs));
 
         // afterCall：标准化输出
         if (normalizer?.afterCall) {
-            result = normalizer.afterCall(result, pluginPlatform, args);
+            result = normalizer.afterCall(result, pluginPlatform, args, instance);
         }
 
         return result;
@@ -518,6 +538,7 @@ class PluginManager {
             return {
                 success: installed > 0,
                 upToDate: realFailed === 0 && upToDate === pluginUrls.length,
+                installed,
                 failed: realFailed,
                 message: `Installed: ${installed}, Up to date: ${upToDate}, Failed: ${realFailed}`,
             };
@@ -553,81 +574,9 @@ class PluginManager {
                 return { success: false, upToDate: true, message: 'Plugin already installed' };
             }
 
-            // 写入文件
-            const fileName = `${nanoid()}.js`;
-            const filePath = path.join(this.pluginBasePath, fileName);
-            fs.writeFileSync(filePath, code, 'utf-8');
-
-            // 在沙箱中执行（使用真实路径，避免重复执行）
-            const instance = executePluginCode(
-                code,
-                hash,
-                this.pluginStorage!,
-                filePath,
-                this.buildSandboxOptions(hash),
-            );
-            if (!instance) {
-                // 清理
-                try {
-                    fs.unlinkSync(filePath);
-                } catch {
-                    /* ignore */
-                }
-                return { success: false, message: 'Failed to parse plugin' };
-            }
-
-            // 检查是否有同平台的旧版插件
-            const existingEntry = this.findPluginByPlatform(instance.platform);
-            if (existingEntry) {
-                // 版本比较：仅在新版本更高时安装（可通过配置跳过）
-                const skipVersionCheck =
-                    this.appConfigReader?.getConfigByKey('plugin.notCheckPluginVersion') ?? false;
-                if (
-                    !skipVersionCheck &&
-                    existingEntry.instance.version &&
-                    instance.version &&
-                    compare(existingEntry.instance.version, instance.version, '>')
-                ) {
-                    // 回滚：删除刚写入的文件
-                    try {
-                        fs.unlinkSync(filePath);
-                    } catch {
-                        /* ignore */
-                    }
-                    return {
-                        success: false,
-                        upToDate: true,
-                        message: `Existing version ${existingEntry.instance.version} >= ${instance.version}`,
-                    };
-                }
-
-                // 删除旧插件文件
-                this.removePluginFile(existingEntry);
-                this.plugins.delete(existingEntry.hash);
-            }
-
-            // 换包不换账号：同 platform 重新导入时把上一个插件的 meta 挪过来（含登录 Cookie），
-            // 插件身份是代码哈希，覆盖安装后是一张新面孔，不迁移就要重新登录一次。
-            const previousMeta = existingEntry ? this.pluginMeta[existingEntry.hash] : undefined;
-            if (existingEntry) {
-                delete this.pluginMeta[existingEntry.hash];
-            }
-            const inherited =
-                previousMeta?.userVariables ?? this.removedVariables.get(instance.platform);
-            this.pluginMeta[hash] = {
-                ...previousMeta,
-                ...(inherited && Object.keys(inherited).length
-                    ? { userVariables: { ...inherited } }
-                    : {}),
-            };
-            this.saveMeta();
-            this.removedVariables.delete(instance.platform);
-
-            const delegate = extractPluginDelegate(instance, hash);
-            this.plugins.set(hash, { instance, hash, delegate });
-
-            this.onPluginListChanged();
-            return { success: true };
+            const result = await installPluginCode(this.updateHost, code, hash);
+            if (result.success) this.onPluginListChanged();
+            return result;
         } catch (err: any) {
             console.error('[PluginManager] Install failed:', err);
             return { success: false, message: err?.message ?? 'Unknown error' };
@@ -674,8 +623,9 @@ class PluginManager {
         }
     }
 
-    /** 删除插件文件、存储、meta 和内存记录（不保存 meta、不广播） */
+    /** 停掉插件，删除它的文件和全部数据（不保存 meta、不广播） */
     private removePlugin(loaded: ILoadedPlugin): void {
+        this.runtime.remove(loaded.instance.platform);
         this.removePluginFile(loaded);
         this.pluginStorage?.clearPlugin(loaded.hash);
         delete this.pluginMeta[loaded.hash];
@@ -707,62 +657,9 @@ class PluginManager {
                 return { success: false, upToDate: true, message: 'No update available' };
             }
 
-            const testInstance = executePluginCode(
-                newCode,
-                newHash,
-                this.pluginStorage!,
-                '',
-                this.buildSandboxOptions(newHash),
-            );
-            if (!testInstance) {
-                return { success: false, message: 'Failed to parse new plugin version' };
-            }
-
-            // 版本比较（如有版本号，可通过配置跳过）
-            const skipVersionCheck =
-                this.appConfigReader?.getConfigByKey('plugin.notCheckPluginVersion') ?? false;
-            if (
-                !skipVersionCheck &&
-                loaded.instance.version &&
-                testInstance.version &&
-                compare(loaded.instance.version, testInstance.version, '>=')
-            ) {
-                return {
-                    success: false,
-                    upToDate: true,
-                    message: `Current ${loaded.instance.version} >= new ${testInstance.version}`,
-                };
-            }
-
-            // 下载期间插件可能已被卸载或被另一次更新替换
-            if (this.plugins.get(hash) !== loaded) {
-                return { success: false, message: 'Plugin not found' };
-            }
-
-            // 新版本验证通过，写入文件
-            const fileName = `${nanoid()}.js`;
-            const filePath = path.join(this.pluginBasePath, fileName);
-            fs.writeFileSync(filePath, newCode, 'utf-8');
-
-            // 删除旧插件文件（不清除存储和 meta）
-            this.removePluginFile(loaded);
-            this.plugins.delete(hash);
-
-            // 复用已验证的 testInstance，更新其 _path 为实际文件路径
-            testInstance._path = filePath;
-
-            const delegate = extractPluginDelegate(testInstance, newHash);
-            this.plugins.set(newHash, { instance: testInstance, hash: newHash, delegate });
-
-            // 迁移 meta 到新 hash
-            if (this.pluginMeta[hash]) {
-                this.pluginMeta[newHash] = this.pluginMeta[hash];
-                delete this.pluginMeta[hash];
-                this.saveMeta();
-            }
-
-            this.onPluginListChanged();
-            return { success: true };
+            const result = await applyPluginUpdate(this.updateHost, loaded, newCode, newHash);
+            if (result.success) this.onPluginListChanged();
+            return result;
         } catch (err: any) {
             console.error('[PluginManager] Update failed:', err);
             return { success: false, message: err?.message ?? 'Unknown error' };
@@ -798,7 +695,7 @@ class PluginManager {
 
     /** 获取所有插件的 delegate 列表 */
     private getAllPluginDelegates(): IPlugin.IPluginDelegate[] {
-        return Array.from(this.plugins.values()).map((p) => p.delegate);
+        return [...this.plugins.values()].map(({ delegate }) => withStatus(delegate, this.runtime));
     }
 
     /** 通过 platform 查找插件 */
@@ -833,26 +730,6 @@ class PluginManager {
         return target.hash;
     }
 
-    /**
-     * 构建沙箱选项：将运行时上下文（用户变量、语言等）注入到沙箱环境。
-     * getUserVariables 通过闭包捕获 hash，在插件方法调用时动态读取最新值。
-     */
-    private buildSandboxOptions(hash: string): ISandboxOptions {
-        return {
-            getUserVariables: () => {
-                const meta = this.pluginMeta[hash];
-                return meta?.userVariables ?? {};
-            },
-            getLang: () => {
-                try {
-                    return this.appConfigReader?.getConfigByKey('normal.language') ?? '';
-                } catch {
-                    return '';
-                }
-            },
-        };
-    }
-
     // ─── Meta 管理 ───
 
     /** 设置插件 meta */
@@ -862,6 +739,7 @@ class PluginManager {
             ...meta,
         };
         this.saveMeta();
+        this.syncRuntime(hash, meta);
     }
 
     /** 批量设置插件 meta（单次落盘） */
@@ -875,27 +753,50 @@ class PluginManager {
             };
         }
         this.saveMeta();
+        for (const { hash, meta } of updates) this.syncRuntime(hash, meta);
+    }
+
+    /** meta 变了，让已加载的插件跟上 */
+    private syncRuntime(hash: string, changed: Partial<IPlugin.IPluginMeta>): void {
+        const platform = this.plugins.get(hash)?.instance.platform;
+        if (platform === undefined) return;
+        if (changed.userVariables) this.runtime.pushUserVariables(platform);
+        if (changed.enabled !== undefined) this.runtime.setEnabled(platform, changed.enabled);
+    }
+
+    /** 安装、更新时替换插件要用到的内部状态（见 pluginUpdate） */
+    private get updateHost(): IPluginUpdateHost {
+        return {
+            runtime: this.runtime,
+            plugins: this.plugins,
+            storage: this.pluginStorage!,
+            pluginBasePath: this.pluginBasePath,
+            meta: this.pluginMeta,
+            saveMeta: () => this.saveMeta(),
+            skipVersionCheck: () =>
+                this.appConfigReader?.getConfigByKey('plugin.notCheckPluginVersion') ?? false,
+            isReserved: (platform) => this.builtinPlugins.has(platform),
+            findPluginByPlatform: (platform) => this.findPluginByPlatform(platform),
+            addPlugin: (plugin) => this.addPlugin(plugin),
+        };
     }
 
     /** 加载 meta */
     private loadMeta(): void {
-        try {
-            if (fs.existsSync(this.metaPath)) {
-                const raw = fs.readFileSync(this.metaPath, 'utf-8');
-                this.pluginMeta = JSON.parse(raw) ?? {};
-            }
-        } catch (err) {
-            console.error('[PluginManager] Failed to load plugin meta:', err);
-            this.pluginMeta = {};
-        }
+        const meta = readRecordSync<IPlugin.IPluginMeta>(this.metaPath);
+        this.pluginMeta = meta ?? {};
+        this.canSaveMeta = meta !== null;
     }
 
-    /** 保存 meta */
-    private saveMeta(): void {
+    /** 保存 meta，返回是否写入成功 */
+    private saveMeta(): boolean {
+        if (!this.canSaveMeta) return false;
         try {
-            fs.writeFileSync(this.metaPath, JSON.stringify(this.pluginMeta), 'utf-8');
+            writeFileAtomicSync(this.metaPath, JSON.stringify(this.pluginMeta));
+            return true;
         } catch (err) {
             console.error('[PluginManager] Failed to save plugin meta:', err);
+            return false;
         }
     }
 
@@ -927,13 +828,10 @@ class PluginManager {
 
     // ─── 缓存 ───
 
-    /** 更新插件缓存文件（供 preload 首帧渲染使用） */
+    /** 更新插件缓存文件（plugins 供 preload 首帧渲染，probes 供下次启动） */
     private updateCache(): void {
         try {
-            const cacheData = {
-                plugins: this.getAllPluginDelegates(),
-            };
-            fs.writeFileSync(this.cachePath, JSON.stringify(cacheData), 'utf-8');
+            writePluginCache(this.cachePath, [...this.plugins.values()]);
         } catch (err) {
             console.error('[PluginManager] Failed to update cache:', err);
         }
@@ -956,10 +854,13 @@ class PluginManager {
     /** 插件列表变更时的统一处理 */
     private onPluginListChanged(): void {
         this.updateCache();
+        this.broadcastPlugins();
+    }
 
-        // 广播到所有渲染进程
+    private broadcastPlugins(): void {
+        // 广播到所有渲染进程；meta 一起带上（安装、更新会把 meta 迁到新 hash）
         const delegates = this.getAllPluginDelegates();
-        this.windowManager?.broadcast(IPC_PLUGIN_LIST_CHANGED, delegates);
+        this.windowManager?.broadcast(IPC_PLUGIN_LIST_CHANGED, delegates, this.pluginMeta);
     }
 
     /** 在 URL 后添加随机参数，防止 CDN/浏览器缓存 */
